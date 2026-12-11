@@ -27,7 +27,7 @@
         "connect_wait": 3.5
     },
     "tab": {
-        "status_title": true,
+        "status_title": false,
         "title_flash_ms": 600,
         "default_width": 1440,
         "default_height": 900
