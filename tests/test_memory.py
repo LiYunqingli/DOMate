@@ -20,6 +20,7 @@ sys.path.insert(0, ROOT)
 from lib.config import Config                        # noqa: E402
 from lib.errors import DomateError                  # noqa: E402
 from lib.memory import MemoryStore, normalize_site  # noqa: E402
+from lib.commands.mem_cmd import _argv_text, _expand_args  # noqa: E402
 from memview.server import MemoryServer             # noqa: E402
 
 PASSED = []
@@ -84,6 +85,8 @@ def test_store(tmp):
     shortcut = store.add("example.com", "搜索流程", kind="shortcut", tags=["搜索"],
                          steps=["type css=#q {{kw}}", "key Enter"])
     check("创建 shortcut 记忆", shortcut["type"] == "shortcut" and len(shortcut["steps"]) == 2, shortcut)
+    check("快捷操作自动提取参数名", shortcut.get("params") == ["kw"], shortcut)
+    check("note 记忆没有参数", note.get("params") == [], note)
 
     try:
         store.add("example.com", "空快捷操作", kind="shortcut")
@@ -149,6 +152,13 @@ def test_cli(tmp):
     code, out, _ = cli(path, "mem", "list")
     check("空记忆列表给出提示", code == 0 and "还没有任何记忆" in out, out)
 
+    code, payload, _ = cli_json(path, "mem", "recall", "no-such-site-12345.invalid")
+    check("CLI recall 无结果时 JSON 提示补记忆", code == 0 and payload["data"]["count"] == 0 and
+          "mem add" in payload["data"].get("tip", ""), payload)
+
+    code, out, _ = cli(path, "mem", "recall", "no-such-site-12345.invalid")
+    check("CLI recall 文本模式提示补记忆", code == 0 and "mem add" in out, out)
+
     code, payload, err = cli_json(path, "mem", "add", "--site", "https://www.example.com",
                                   "--title", "订单页结构", "--content", "表格在 #orders",
                                   "--tags", "订单,选择器")
@@ -160,6 +170,11 @@ def test_cli(tmp):
     shortcut = ((payload or {}).get("data") or {}).get("memory", {})
     shortcut_id = shortcut.get("id")
     check("CLI 创建 shortcut 并自动判定类型", code == 0 and shortcut.get("type") == "shortcut", err or payload)
+    check("CLI shortcut 返回参数名", shortcut.get("params") == ["kw"], shortcut)
+
+    argv = _expand_args("type css=#q {{kw}}", {"kw": "手机 保护壳"})
+    check("变量值含空格仍是单个参数", argv == ["type", "css=#q", "手机 保护壳"] and
+          _argv_text(argv) == "type css=#q '手机 保护壳'", argv)
 
     code, payload, _ = cli_json(path, "mem", "recall", "https://example.com/order")
     items = ((payload or {}).get("data") or {}).get("items", [])
@@ -167,6 +182,9 @@ def test_cli(tmp):
 
     code, payload, _ = cli_json(path, "mem", "show", note_id)
     check("CLI show 返回详情", code == 0 and payload["data"]["memory"]["content"] == "表格在 #orders", payload)
+
+    code, payload, _ = cli_json(path, "mem", "show", shortcut_id)
+    check("CLI show 列出快捷操作参数", code == 0 and payload["data"]["memory"]["params"] == ["kw"], payload)
 
     code, payload, _ = cli_json(path, "mem", "show", "订单页结构")
     check("CLI show 支持标题定位", code == 0 and payload["data"]["memory"]["id"] == note_id, payload)
@@ -177,6 +195,10 @@ def test_cli(tmp):
     code, payload, _ = cli_json(path, "mem", "run", shortcut_id, "--dry-run", "--var", "kw=手机")
     steps = ((payload or {}).get("data") or {}).get("steps", [])
     check("CLI run --dry-run 展开变量", code == 0 and steps and steps[0]["cmd"] == "type css=#q 手机", payload)
+
+    code, payload, _ = cli_json(path, "mem", "run", shortcut_id, "--dry-run", "--var", "kw=手机 保护壳")
+    steps = ((payload or {}).get("data") or {}).get("steps", [])
+    check("CLI dry-run 含空格参数保持完整", code == 0 and steps and "手机 保护壳" in steps[0]["cmd"], payload)
 
     code, payload, _ = cli_json(path, "mem", "run", shortcut_id)
     run_data = (payload or {}).get("data") or {}

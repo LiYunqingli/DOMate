@@ -230,9 +230,19 @@
       stepsBox.appendChild(li);
     });
 
+    var params = item.params || [];
+    $('dParams').hidden = !params.length;
+    $('dParams').textContent = params.length
+      ? '参数：' + params.map(function (p) { return '--var ' + p + '=值'; }).join(' ')
+      : '';
+
     $('dCmd').textContent = 'python main.py mem show ' + item.id;
     $('dRunRow').hidden = !isShortcut;
-    if (isShortcut) $('dRunCmd').textContent = 'python main.py mem run ' + item.id;
+    if (isShortcut) {
+      var runCmd = 'python main.py mem run ' + item.id;
+      params.forEach(function (p) { runCmd += ' --var ' + p + '=...'; });
+      $('dRunCmd').textContent = runCmd;
+    }
     $('toggleBtn').textContent = item.enabled ? '禁用' : '启用';
   }
 

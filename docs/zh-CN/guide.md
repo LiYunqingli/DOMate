@@ -165,7 +165,19 @@ python main.py mem recall                              # 省略参数时用当�
 python main.py mem show <id>                           # 看完整内容与步骤
 ```
 
-`tab list` 和 `page` 的输出也会提示当前站点有几条记忆，`mem recall` 返回按站点匹配度排序的结果。
+`tab list` 和 `page` 的输出也会提示当前站点有几条记忆，`mem recall` 返回按站点匹配度排序的结果；无结果时会提示任务完成后补记忆。
+
+**任务完成后必须沉淀记忆（不要等用户要求）：**
+
+汇报结果前自问「这次摸到的东西下次还用不用得上」，满足任一条就立刻 `mem add`（已有条目用 `mem update`）：
+
+- 跑通 2 步及以上的流程（登录、打开课程、搜索、提交表单、导出）→ 存 `shortcut`，变化输入写成 `{{参数}}`；**跑通一次就存，不用等第二次**。
+- 摸清稳定选择器、URL 规律、等待条件或坑 → 存 `note`；属于已有 shortcut 的补充直接更新它。
+- 用户说「以后 / 每次 / 下次 / 记住 / 流程 / 帮我打开…」→ 必须存。
+- `recall` 命中的记忆过时但被你修好 → 必须 `mem update`。
+- 不写的情况：纯一次性读取/查询、临时页面、未验证方案、密码 / token / cookie 等敏感值（登录参数用 `{{pass}}` 占位）。
+
+保存后在最终回复里说明「已保存记忆 <id>：站点 / 标题」。
 
 **创建、修改、删除：**
 
@@ -193,6 +205,19 @@ python main.py mem run <id> --dry-run                         # 只展开步骤�
 python main.py mem run <id> --var user=alice --var pass=xxx   # 替换 {{user}} / {{pass}}
 python main.py mem run <id> --continue                        # 某步失败继续跑剩余步骤
 ```
+
+**带参数的快捷操作**（例如「打开课程」）：
+
+```
+python main.py mem add --site mooc1.chaoxing.com --title "打开课程" \
+  --steps '["goto https://mooc1.chaoxing.com/course/{{course_id}}"]'
+
+python main.py mem run 打开课程 --var course_id=123456
+python main.py mem run 打开课程 --var "course_name=高等数学 上"
+```
+
+`{{变量名}}` 从步骤里自动识别，`mem recall` / `mem show` 会直接列出需要的 `--var`；
+每个参数值始终作为单个参数替换，含空格也不会被拆开（步骤里需要引号的参数请自己写引号）。
 
 步骤在当前进程内复用现有命令执行，沿用当前标签页与全局参数（`--tab` / `--frame` 等），
 默认遇错即停；`--json` 返回每一步的 `data` / `error` / 耗时。快捷操作里禁止调用 `mem`、

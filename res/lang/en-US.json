@@ -264,7 +264,9 @@
         "memory_tab_hint": "Site {site} has {count} memories; check first with python main.py mem recall {site}",
         "memory_page_hint": "This site has {count} memories; view with python main.py mem recall {site}",
         "memory_enabled": "enabled",
-        "memory_disabled": "disabled"
+        "memory_disabled": "disabled",
+        "memory_params_line": "Params: {params} (pass with --var; values with spaces stay one argument)",
+        "memory_add_tip": "No memory for this site yet. If this task yields a reusable flow, selector or URL pattern, save it with python main.py mem add after finishing (save after the first success); update stale ones with mem update."
     },
     "help": {
         "title": "{name} {version} · drive the browser from your terminal",
@@ -277,7 +279,7 @@
             "Inspect structure with domate dom tree --depth 4, read text with domate dom text \"css=.price\"",
             "Evaluate with domate js \"document.title\", inject long scripts with domate js @script.js",
             "Add --json to any command for machine-readable output",
-            "Before working on a site, run domate mem recall <url|domain>; save stable flows with domate mem add as shortcuts"
+            "Every site task: domate mem recall first; after a flow works or selectors/URL patterns are clear, run domate mem add to save a note or shortcut (use {{name}} params; save after the first success, do not wait to be asked), and mention it before finishing"
         ],
         "more": "Full guide: domate help --guide   Per-command help: domate help <command>",
         "options": "Options",
@@ -1057,7 +1059,7 @@
         },
         "mem": {
             "brief": "Memory: site notes and shortcuts",
-            "desc": "Manage long-term memories grouped by website: note stores site knowledge (page structure, selectors, caveats); shortcut stores replayable command steps. Check mem recall before operating a site; one-off actions should not be stored.",
+            "desc": "Manage long-term memories grouped by website: note stores site knowledge (page structure, selectors, URL patterns); shortcut stores replayable command steps. On every site task: run mem recall first; after finishing, proactively save with mem add (save after the first success, no need to wait for repetition; only pure one-off lookups are skipped). Use {{name}} params passed with --var.",
             "examples": [
                 "mem recall https://example.com",
                 "mem list --site example.com",
@@ -1072,7 +1074,7 @@
         },
         "mem_recall": {
             "brief": "Recall memories by site/keyword",
-            "desc": "Check first before driving the browser: pass a URL, domain or keyword; enabled memories are ranked by site match and keyword hits, and usage counters are updated. Without query it uses the selected tab URL.",
+            "desc": "Check first before driving the browser: pass a URL, domain or keyword; enabled memories are ranked by site match and keyword hits, and usage counters are updated. Without query it uses the selected tab URL; a miss reminds you to save a memory when the task yields reusable knowledge.",
             "arg": {
                 "query": "URL, domain or keyword; defaults to the selected tab URL"
             },
@@ -1128,18 +1130,18 @@
         },
         "mem_add": {
             "brief": "Create a memory (site note / shortcut)",
-            "desc": "Create a memory for a website. Do not store one-off actions; only keep stable reusable knowledge or flows. note needs content or tags; shortcut needs steps.",
+            "desc": "Create a memory for a website. Call this proactively after a task: save working flows as shortcut, and stable selectors/URL patterns/caveats as note. Save after the first success; skip only pure one-off lookups, unverified attempts and secrets. Use {{param}} placeholders in shortcut steps and pass them via --var; note needs content or tags; shortcut needs steps.",
             "opt": {
                 "site": "Site (URL or domain); defaults to the selected tab site",
                 "title": "Title (must be unique per site)",
                 "type": "note for site knowledge / shortcut for actions; auto-detected as shortcut when --steps is given",
                 "content": "Body text; @file is supported",
                 "tags": "Comma-separated tags",
-                "steps": "Shortcut steps: multi-line text, JSON array or @file; one DOMate command per line (without python main.py); variables use {{name}}"
+                "steps": "Shortcut steps: multi-line text, JSON array or @file; one DOMate command per line (without python main.py); variables use {{name}}, passed at run time via mem run --var name=value"
             },
             "examples": [
                 "mem add --site example.com --title \"Orders layout\" --content \"Order table is #orders; export button text=Export\" --tags orders,selectors",
-                "mem add --site example.com --title \"Login flow\" --steps @login.txt",
+                "mem add --site mooc1.chaoxing.com --title \"Open course\" --steps '[\"goto https://mooc1.chaoxing.com/course/{{course_id}}\"]'",
                 "mem add --site example.com --title \"Search\" --tags search --steps '[\"type css=#q {{kw}}\", \"key Enter\"]'"
             ],
             "related": [
@@ -1195,13 +1197,13 @@
                 "ref": "Shortcut ID (or prefix) or title"
             },
             "opt": {
-                "var": "Variable substitution KEY=VALUE, repeatable; replaces {{KEY}} in steps",
+                "var": "Variable substitution KEY=VALUE, repeatable; replaces {{KEY}} in steps; values with spaces stay one argument",
                 "dry_run": "Expand and print steps without executing",
                 "continue": "Continue remaining steps after a failure"
             },
             "examples": [
                 "mem run m1a2b3c4",
-                "mem run \"Login flow\" --var user=alice --var pass=secret",
+                "mem run \"Open course\" --var course_id=123456",
                 "mem run m1a2b3c4 --dry-run --json"
             ],
             "related": [

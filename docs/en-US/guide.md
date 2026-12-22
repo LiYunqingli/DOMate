@@ -114,7 +114,19 @@ python main.py mem recall                              # no argument: uses the s
 python main.py mem show <id>                           # full content and steps
 ```
 
-`tab list` and `page` also hint how many memories exist for the current site; `mem recall` ranks by site match and keyword hits.
+`tab list` and `page` also hint how many memories exist for the current site; `mem recall` ranks by site match and keyword hits. On a miss it reminds you to save one after the task.
+
+**Always save reusable memory before finishing (do not wait to be asked):**
+
+Ask yourself whether what you learned will be needed next time. If any of these is true, run `mem add` immediately (or `mem update` an existing entry):
+
+- A flow of 2+ steps worked (login, open course, search, submit form, export) -> save a `shortcut` with `{{param}}` placeholders; **save after the first success, do not wait for a second run**.
+- You found stable selectors, URL patterns, wait conditions or pitfalls -> save a `note`; if it belongs to an existing shortcut, update that shortcut.
+- The user says "next time / every time / remember / flow / help me open..." -> must save.
+- A recalled memory went stale and you fixed it -> must `mem update`.
+- Skip only pure one-off reads/lookups, temporary pages, unverified attempts, and secrets (passwords/tokens/cookies; use `{{pass}}` placeholders for login params).
+
+Mention `Saved memory <id>: site / title` in your final reply.
 
 **Create, update, delete:**
 
@@ -142,6 +154,19 @@ python main.py mem run <id> --dry-run                         # expand steps wit
 python main.py mem run <id> --var user=alice --var pass=xxx   # replaces {{user}} / {{pass}}
 python main.py mem run <id> --continue                        # keep going after a failed step
 ```
+
+**Parameterized shortcuts** (e.g. "Open course"):
+
+```
+python main.py mem add --site mooc1.chaoxing.com --title "Open course" \
+  --steps '["goto https://mooc1.chaoxing.com/course/{{course_id}}"]'
+
+python main.py mem run "Open course" --var course_id=123456
+python main.py mem run "Open course" --var "course_name=Advanced Math I"
+```
+
+`{{name}}` placeholders are detected from the steps automatically and listed by `mem recall` / `mem show`.
+Each value is substituted as a single argument, so values with spaces stay intact (add quotes in the step if the argument itself needs quoting).
 
 Steps execute in-process through the normal command handlers using the selected tab and outer global options
 (`--tab`, `--frame`, ...). It stops at the first failure by default; `--json` returns per-step `data` / `error` / duration.

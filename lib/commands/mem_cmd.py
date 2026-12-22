@@ -102,6 +102,10 @@ def _detail_lines(ctx, item, detailed=False):
             preview = " → ".join(steps[:3])
             more = " …(+%d)" % (len(steps) - 3) if len(steps) > 3 else ""
             lines.append("    " + ctx.text("field.steps") + ": " + shared.clip(preview + more, 140))
+    params = item.get("params") or []
+    if params:
+        spec = " ".join("--var %s=..." % name for name in params)
+        lines.append("    " + ctx.text("msg.memory_params_line", params=spec))
     if detailed:
         lines.append("    " + ctx.text("field.uses") + ": %d   " % int(item.get("use_count") or 0) +
                      ctx.text("field.updated") + ": " + fmt_time(item.get("updated_at")))
@@ -125,10 +129,13 @@ def cmd_mem_recall(ctx):
         "items": items,
         "count": len(items),
     }
+    if not items:
+        pay["tip"] = ctx.text("msg.memory_add_tip")
     if ctx.emit(pay):
         return 0
     if not items:
         ctx.out.warn(ctx.text("msg.memory_none", query=query))
+        ctx.out.write(ctx.out.paint(ctx.text("msg.memory_add_tip"), "gray"))
         return 0
     ctx.out.title(ctx.text("msg.memory_recall_title", count=len(items), query=query))
     for item in items:
@@ -212,6 +219,11 @@ def cmd_mem_show(ctx):
         ctx.out.write(ctx.out.paint(ctx.text("field.steps") + ":", "bold"))
         for i, step in enumerate(steps, 1):
             ctx.out.write("  %d. %s" % (i, step))
+    params = item.get("params") or []
+    if params:
+        ctx.out.write("")
+        ctx.out.info(ctx.text("msg.memory_params_line",
+                              params=" ".join("--var %s=..." % name for name in params)))
     ctx.out.write("")
     if item.get("type") == "shortcut":
         ctx.out.info(ctx.text("msg.memory_show_hint_run", id=item["id"]))
@@ -295,7 +307,9 @@ def _parse_vars(raw_list):
     return out
 
 
-def _expand_vars(line, variables, strict=True):
+def _expand_vars(line, variables, strict=True, source=None):
+    display_line = source if source is not None else line
+
     def repl(match):
         name = match.group(1)
         if name in variables:
@@ -303,18 +317,28 @@ def _expand_vars(line, variables, strict=True):
         if strict:
             raise DomateError(
                 "E_USAGE",
-                message="步骤缺少变量 %s：%s" % (name, line),
+                message="步骤缺少变量 %s：%s" % (name, display_line),
                 hint="运行时用 --var %s=值 传入" % name,
             )
         return match.group(0)
     return _VAR_RE.sub(repl, line)
 
 
-def _step_argv(ctx, line):
+def _expand_args(raw, variables, strict=True):
+    """先按 shell 规则切词，再逐参数替换 {{var}}：参数值含空格也仍是单个参数。"""
     try:
-        argv = shlex.split(line, posix=True)
+        tokens = shlex.split(raw, posix=True)
     except ValueError as exc:
-        raise DomateError("E_USAGE", message="步骤命令解析失败：%s (%s)" % (line, exc), hint="mem")
+        raise DomateError("E_USAGE", message="步骤命令解析失败：%s (%s)" % (raw, exc), hint="mem")
+    return [_expand_vars(tok, variables, strict=strict, source=raw) for tok in tokens]
+
+
+def _argv_text(argv):
+    return " ".join(tok if not re.search(r"\s", tok) else shlex.quote(tok) for tok in argv)
+
+
+def _step_argv(ctx, argv):
+    argv = list(argv)
     if not argv:
         raise DomateError("E_USAGE", message="步骤命令为空", hint="mem")
     root = argv[0]
@@ -329,11 +353,11 @@ def _step_argv(ctx, line):
     return argv
 
 
-def _run_step(ctx, parser, step_ctx_parsers, line):
+def _run_step(ctx, parser, step_ctx_parsers, argv, line):
     """在本地进程里执行一条步骤命令，返回 (ok, data, error, dur_ms)。"""
     started = time.time()
     try:
-        argv = _step_argv(ctx, line)
+        argv = _step_argv(ctx, argv)
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 ns = parser.parse_args(argv)
@@ -392,7 +416,7 @@ def cmd_mem_run(ctx):
     if dry_run:
         planned = []
         for i, step in enumerate(steps, 1):
-            expanded = _expand_vars(step, variables, strict=False)
+            expanded = _argv_text(_expand_args(step, variables, strict=False))
             planned.append({"index": i, "cmd": expanded})
         result = {
             "memory": {"id": item["id"], "site": item["site"], "title": item["title"]},
@@ -420,7 +444,8 @@ def cmd_mem_run(ctx):
         ctx.out.title(ctx.text("msg.memory_run_title", id=item["id"], title=item["title"]))
     for i, raw_step in enumerate(steps, 1):
         try:
-            line = _expand_vars(raw_step, variables, strict=True)
+            argv = _expand_args(raw_step, variables, strict=True)
+            line = _argv_text(argv)
         except DomateError as exc:
             entry = {"index": i, "cmd": raw_step, "ok": False,
                      "error": {"code": exc.code, "message": exc.message(ctx.i18n)}}
@@ -434,7 +459,7 @@ def cmd_mem_run(ctx):
             if stop_on_error:
                 break
             continue
-        ok, data, err, dur = _run_step(ctx, parser, ctx.parsers, line)
+        ok, data, err, dur = _run_step(ctx, parser, ctx.parsers, argv, line)
         entry = {"index": i, "cmd": line, "ok": bool(ok), "dur_ms": dur}
         if data is not None:
             entry["data"] = data

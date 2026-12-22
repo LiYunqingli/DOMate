@@ -31,6 +31,25 @@ from .errors import DomateError
 DEFAULT_FILE = "~/.domate/memories.json"
 ENV_FILE = "DOMATE_MEMORY_FILE"
 TYPES = ("note", "shortcut")
+_VAR_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+
+
+def extract_params(steps):
+    """从步骤里提取 {{变量}} 名（按首次出现顺序去重），供 recall/show 提示参数。"""
+    names = []
+    for step in steps or []:
+        for match in _VAR_RE.finditer(str(step)):
+            name = match.group(1)
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def _public(record):
+    """对外返回的记忆副本：附加由 steps 推导的 params，不写回文件。"""
+    item = copy.deepcopy(record)
+    item["params"] = extract_params(item.get("steps"))
+    return item
 
 
 # -------------------------------------------------------------------- 路径
@@ -300,7 +319,7 @@ class MemoryStore(object):
         if not include_disabled:
             items = [m for m in items if m.get("enabled", True)]
         items.sort(key=lambda m: (m.get("site") or "", m.get("title") or ""))
-        return [copy.deepcopy(m) for m in items]
+        return [_public(m) for m in items]
 
     def _raw(self, ref):
         text = str(ref or "").strip()
@@ -332,7 +351,7 @@ class MemoryStore(object):
         return item
 
     def get(self, ref):
-        return copy.deepcopy(self.resolve(ref))
+        return _public(self.resolve(ref))
 
     def list(self, site=None, kind=None, tag=None, query=None, include_disabled=False):
         items = self.all(include_disabled=include_disabled)
@@ -452,14 +471,14 @@ class MemoryStore(object):
                 item["last_used_at"] = now
                 item["use_count"] = int(item.get("use_count") or 0) + 1
             self.save()
-        return [(copy.deepcopy(item), score) for score, item in scored]
+        return [(_public(item), score) for score, item in scored]
 
     def touch(self, ref):
         item = self.resolve(ref)
         item["last_used_at"] = time.time()
         item["use_count"] = int(item.get("use_count") or 0) + 1
         self.save()
-        return copy.deepcopy(item)
+        return _public(item)
 
     # ------------------------------------------------------------------ 增删改
     def _find_duplicate(self, site, title, exclude_id=None):
@@ -522,7 +541,7 @@ class MemoryStore(object):
         self.memories.append(record)
         if touch:
             self.save()
-        return copy.deepcopy(record)
+        return _public(record)
 
     def update(self, ref, touch=True, **changes):
         item = self.resolve(ref)
@@ -563,14 +582,14 @@ class MemoryStore(object):
         item["updated_at"] = time.time()
         if touch:
             self.save()
-        return copy.deepcopy(item)
+        return _public(item)
 
     def delete(self, ref, touch=True):
         item = self.resolve(ref)
         self.memories.remove(item)
         if touch:
             self.save()
-        return copy.deepcopy(item)
+        return _public(item)
 
     # ------------------------------------------------------------------ 导入导出
     def export_data(self):
