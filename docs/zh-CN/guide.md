@@ -150,78 +150,125 @@ python main.py js "document.title" --frame top     # 顶层
 
 所有命令都接受全局参数 `--frame`；不传时按上面的规则自动定位。
 
-### 5. 记忆与快捷操作
+### 5. 记忆：站点函数与站点知识
 
-按网站（域名，自动忽略协议、路径和 www.）保存长期记忆，跨会话复用：
+按网站（域名，自动忽略协议、路径和 www.）保存长期记忆，跨会话复用，分两类：
 
-- `note`：站点知识，例如页面结构、稳定选择器、容易踩的坑。
-- `shortcut`：快捷操作，一组可回放的 DOMate 命令（每行一条，不含 `python main.py`），支持 `{{变量}}`。
+- `fn` **函数记忆**：站点上的一个可调用函数。有函数名（`site/name` 唯一）、参数/返回值签名、结构化操作体（`ops`）。
+  调用时按签名校验参数、补默认值，返回 JSON 结果，并带每步 trace 便于排错。
+- `note` **站点知识**：纯文字说明（页面结构、稳定选择器、URL 规律、等待条件、踩坑）。不能执行，只供阅读。
 
-**操作某网站前先查是否有记忆：**
+**操作某网站前先查：**
 
 ```
-python main.py mem recall https://example.com/orders   # 按 URL / 域名 / 关键词召回，累计使用次数
+python main.py mem recall https://example.com/orders   # 按 URL / 域名 / 关键词召回，函数会列出签名
 python main.py mem recall                              # 省略参数时用当前选中标签页地址
-python main.py mem show <id>                           # 看完整内容与步骤
+python main.py mem show example.com/search_order       # 看签名、参数、返回值、操作体
 ```
 
-`tab list` 和 `page` 的输出也会提示当前站点有几条记忆，`mem recall` 返回按站点匹配度排序的结果；无结果时会提示任务完成后补记忆。
+**调用函数：**
+
+```
+python main.py mem call example.com/search_order --arg kw=手机 --arg page=2 --json
+python main.py mem call example.com/search_order --arg kw=手机 --dry-run   # 只展开调用计划
+python main.py mem call example.com/search_order --args '{"kw":"手机"}'    # 一次传多个参数
+```
+
+- 参数按 `params` 声明的类型转换（`string/int/number/bool/list/object/any`），缺必填参数或类型不符直接报错（退出码 2）。
+- `--json` 输出 `result` / `trace` / `elapsed_ms`；失败时输出 `error`（带 `step` 与 `op`）和 `data.steps`（已执行步骤）。
+- 默认沿用当前选中标签页与 `--tab` / `--frame`。
+
+**定义一个函数**（写 JSON 文件，`--fn @file.json`）：
+
+```json
+{
+  "name": "search_order",
+  "title": "搜索订单",
+  "doc": "在订单页按关键词搜索并返回行数",
+  "params": [
+    {"name": "kw", "type": "string", "required": true, "desc": "关键词"},
+    {"name": "page", "type": "int", "default": 1}
+  ],
+  "returns": {"count": "int", "url": "string"},
+  "ops": [
+    {"op": "goto", "url": "https://example.com/orders?page=${args.page}"},
+    {"op": "type", "target": {"css": "#q"}, "text": "${args.kw}"},
+    {"op": "click", "target": {"text": "查询"}},
+    {"op": "expect", "target": {"css": ".result-row"}, "timeout": 8},
+    {"op": "count", "target": {"css": ".result-row"}, "as": "rows"},
+    {"op": "eval", "code": "location.href", "as": "url"},
+    {"op": "return", "value": {"count": "${steps.rows}", "url": "${steps.url}"}}
+  ]
+}
+```
+
+```
+python main.py mem add --site example.com --fn @search_order.json
+python main.py mem add --site example.com --name open_course --params @params.json --ops @ops.json
+python main.py mem update example.com/search_order --fn @search_order_v2.json
+```
+
+**ops 语法**
+
+- 每个元素是一次操作调用：`{"op": "名称", 具名字段...}`；保存时校验操作名、必填字段、未声明参数引用。
+- 目标元素用对象：`{"css": "#id"}`、`{"text": "登录"}`、`{"xpath": "//button"}`、`{"index": 3}`，可加 `"index": 2`
+  选第 n 个（也接受 `"css=#id@2"` 这样的字符串简写）。`--frame` 或 op 的 `"frame"` 字段可指定 iframe。
+- 变量：`${args.名称}` 调用参数、`${vars.名称}` 局部变量（`set` / `each` 写入）、`${steps.名称}` 某步 `as` 绑定的结果，
+  可继续取字段 `${steps.row.text}`。整串就是一个表达式时保留原始类型（int/list/object…），嵌在字符串里做插值。
+- 数据流：给任意 op 加 `"as": "名字"`，把该步的主结果绑定下来供后续 / `return` 引用。
+- `return` 返回最终结果；声明了 `returns` 会校验字段存在与类型。没写 `return` 结果为 `null`。
+
+| op | 作用 | 字段（必填加粗） | 绑定结果 |
+| --- | --- | --- | --- |
+| `goto` | 打开网址 | **url**, wait | 导航结果 {url, title} |
+| `back` / `forward` / `reload` | 后退 / 前进 / 刷新 | steps / steps / hard | 导航结果 |
+| `click` | 点击 | **target**, double, right, force, wait_nav | 执行摘要 |
+| `type` | 输入文本 | **target**, **text**, clear, submit, delay | 执行摘要 |
+| `key` | 按键 | **keys**（如 `Enter`、`Ctrl+A`） | 执行摘要 |
+| `hover` / `focus` | 悬停 / 聚焦 | **target** | 执行摘要 |
+| `scroll` | 滚动 | target, by, top, bottom, smooth | 执行摘要 |
+| `select` | 下拉选择 | **target**, value, label, option_index | {value, label} |
+| `check` / `uncheck` | 勾选 / 取消 | **target** | 执行摘要 |
+| `fill` | 批量填表 | **fields**：{选择器: 值} 或 [{target, text}] | 执行摘要 |
+| `text` / `html` | 读文本 / HTML | **target** | 字符串 |
+| `attr` | 读属性 | **target**, **name** | 字符串或 null |
+| `count` | 统计匹配数 | **target** | int |
+| `find` | 找元素列表 | **target**, limit | 元素列表 |
+| `info` | 元素详情 | **target** | 详情对象 |
+| `wait` | 等元素/文本出现或消失 | target 或 text, gone, timeout | bool（超时不报错） |
+| `expect` | 同 wait，但超时报 E_FN_EXPECT 中止 | target 或 text, gone, timeout, message | true |
+| `eval` / `js` | 页面脚本求值 / 注入 | **code**, isolated(js) | JS 返回值 |
+| `set` | 写局部变量 | **name**, **value** | value |
+| `if` | 条件分支 | **when**, **then**[ops], else[ops] | null |
+| `each` | 遍历列表 | **items**, **do**[ops], var, index, collect | 次数；给了 collect 则结果列表 |
+| `call` | 调用另一个函数 | **fn**, args | 被调函数返回值 |
+| `return` | 结束并返回 | **value** | value |
+
+约束：`call` 不能循环调用（同一函数出现在调用栈上直接报 E_FN_CALL），最大深度 8；`return` 不能写在 `each` 的子步骤里；
+`mem` / `service` 这类控制命令不在操作集里，函数只能驱动页面。
 
 **任务完成后必须沉淀记忆（不要等用户要求）：**
 
 汇报结果前自问「这次摸到的东西下次还用不用得上」，满足任一条就立刻 `mem add`（已有条目用 `mem update`）：
 
-- 跑通 2 步及以上的流程（登录、打开课程、搜索、提交表单、导出）→ 存 `shortcut`，变化输入写成 `{{参数}}`；**跑通一次就存，不用等第二次**。
-- 摸清稳定选择器、URL 规律、等待条件或坑 → 存 `note`；属于已有 shortcut 的补充直接更新它。
+- 跑通 2 步及以上的流程（登录、打开课程、搜索、提交表单、导出）→ 存 `fn`，把变化的输入声明成 `params`；**跑通一次就存，不用等第二次**。
+- 摸清稳定选择器、URL 规律、等待条件或坑 → 存 `note`；属于已有函数的补充直接 `mem update`。
 - 用户说「以后 / 每次 / 下次 / 记住 / 流程 / 帮我打开…」→ 必须存。
 - `recall` 命中的记忆过时但被你修好 → 必须 `mem update`。
-- 不写的情况：纯一次性读取/查询、临时页面、未验证方案、密码 / token / cookie 等敏感值（登录参数用 `{{pass}}` 占位）。
+- 不写的情况：纯一次性读取/查询、临时页面、未验证方案、密码 / token / cookie 等敏感值（登录密码做成参数，调用时再传）。
 
 保存后在最终回复里说明「已保存记忆 <id>：站点 / 标题」。
 
-**创建、修改、删除：**
+**站点知识（note）的增改删：**
 
 ```
 python main.py mem add --site example.com --title "订单页结构" \
-  --content "订单表格在 #orders，导出按钮 text=导出" --tags 订单,选择器
-
-python main.py mem add --site example.com --title "登录流程" --steps @steps.txt
-# steps.txt 每行一条命令：
-#   type css=#user {{user}}
-#   type css=#pass {{pass}}
-#   click text=登录
-#   dom wait "css=.user-info"
-
-python main.py mem update <id> --content "新说明"      # 也可改 --title/--site/--type/--tags/--steps
+  --doc "订单表格在 #orders，导出按钮 text=导出" --tags 订单,选择器
+python main.py mem update <id> --doc "新说明"          # 也可改 --title/--site/--tags/--fn/--ops...
 python main.py mem update <id> --disable               # 禁用后 recall 不再返回
 python main.py mem delete <id>
 python main.py mem list --all                          # 列出全部（默认隐藏已禁用）
 ```
-
-**执行快捷操作：**
-
-```
-python main.py mem run <id> --dry-run                         # 只展开步骤不执行
-python main.py mem run <id> --var user=alice --var pass=xxx   # 替换 {{user}} / {{pass}}
-python main.py mem run <id> --continue                        # 某步失败继续跑剩余步骤
-```
-
-**带参数的快捷操作**（例如「打开课程」）：
-
-```
-python main.py mem add --site mooc1.chaoxing.com --title "打开课程" \
-  --steps '["goto https://mooc1.chaoxing.com/course/{{course_id}}"]'
-
-python main.py mem run 打开课程 --var course_id=123456
-python main.py mem run 打开课程 --var "course_name=高等数学 上"
-```
-
-`{{变量名}}` 从步骤里自动识别，`mem recall` / `mem show` 会直接列出需要的 `--var`；
-每个参数值始终作为单个参数替换，含空格也不会被拆开（步骤里需要引号的参数请自己写引号）。
-
-步骤在当前进程内复用现有命令执行，沿用当前标签页与全局参数（`--tab` / `--frame` 等），
-默认遇错即停；`--json` 返回每一步的 `data` / `error` / 耗时。快捷操作里禁止调用 `mem`、
-`service`、`stop`、`serve`、`config` 这些控制命令。
 
 **可视化网页：**
 
@@ -229,9 +276,9 @@ python main.py mem run 打开课程 --var "course_name=高等数学 上"
 python main.py mem serve --open        # 默认 http://127.0.0.1:8900/，仅监听本机
 ```
 
-页面支持统计卡、关键词搜索、按站点/类型/标签筛选、查看详情、新建、编辑、启用/禁用、删除、导出 JSON。
+页面支持统计卡、关键词搜索、按站点/类型/标签筛选、查看函数签名与操作体、新建/编辑（JSON 编辑参数、返回值、操作体）、启用/禁用、删除、导出 JSON。
 
-**注意：** 一次性操作不要创建记忆。记忆数据默认存 `~/.domate/memories.json`，
+**注意：** 一次性操作不要创建记忆。记忆数据默认存 `~/.domate/memories.json`（旧版 v1 文件首次读取时会备份为 `.v1.bak.json` 并弃用），
 可用 `config.json` 的 `memory.file` 修改；可用 `mem export` / `mem import` 备份迁移。
 
 ## 四、典型工作流
@@ -297,14 +344,14 @@ python main.py shot debug.png        # 截图确认
 
 如果元素不可见或被遮挡，`click` 会拒绝执行；确认要强制点，加 --force。
 
-### 场景 F：把稳定流程存成快捷操作
+### 场景 F：把稳定流程存成函数并复用
 
 ```
-python main.py mem recall example.com                       # 先查有没有历史记忆
-python main.py mem add --site example.com --title "搜索订单" \
-  --steps '["type css=#q {{kw}}", "click text=查询", "dom wait \"css=.result-row\" --timeout 10"]'
-python main.py mem run 搜索订单 --dry-run --var kw=手机
-python main.py mem run 搜索订单 --var kw=手机 --json
+python main.py mem recall example.com                       # 先查有没有现成函数
+# 把流程写成 search_order.json（见「三、5. 记忆」的示例），然后：
+python main.py mem add --site example.com --fn @search_order.json
+python main.py mem call example.com/search_order --arg kw=手机 --dry-run
+python main.py mem call example.com/search_order --arg kw=手机 --json
 ```
 
 一次性操作不要保存；只把反复要用的站点知识或流程沉淀下来。
@@ -370,13 +417,13 @@ page / goto / back / forward / reload / shot / console / events
 记忆
 
 ```
-mem recall     按 URL / 域名 / 关键词召回站点记忆（省略参数用当前标签页）
-mem list       列出记忆，--site / --type / --tag / --q / --all
-mem show       查看单条详情
-mem add        创建 note 或 shortcut（--steps 接受多行文本、JSON 数组或 @文件）
-mem update     修改内容/步骤或 --enable / --disable
+mem recall     按 URL / 域名 / 关键词召回站点记忆（函数列出签名）
+mem list       列出记忆，--site / --type fn|note / --tag / --q / --all
+mem show       查看单条详情（签名、参数、返回值、ops / 正文）
+mem add        创建记忆：--fn @file.json 或 --ops/--name/--params/--returns；note 用 --doc
+mem update     修改字段或 --enable / --disable，--fn 可整体替换函数定义
 mem delete     删除记忆
-mem run        执行快捷操作，--var KEY=VALUE / --dry-run / --continue
+mem call       调用函数：--arg 名称=值 / --args JSON / --dry-run / --json
 mem serve      启动可视化管理网页（默认 8900，--open 自动开浏览器）
 mem export     导出 JSON；mem import 导入；mem path 查看记忆文件位置
 ```

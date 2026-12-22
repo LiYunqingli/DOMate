@@ -17,10 +17,9 @@
 - **脚本注入**：主世界执行，可读写页面全局变量，返回值为 JSON 可序列化的结果。
 - **可观测**：每条 HTTP 请求、命令分发（含每次重试）、连接生命周期、CLI 调用都写成结构化事件，
   自带一个实时日志看板；同时捕获页面 console 输出与用户事件，支持截图。
-- **网站记忆**：按站点保存 note（页面结构/选择器/注意事项）和 shortcut（可回放命令步骤），
-  操作前 `mem recall <url|域名>` 召回，`mem run` 带 `--var KEY=VALUE` 参数执行（参数名从步骤里的 `{{key}}` 自动识别）；
-  任务完成后默认主动沉淀记忆（跑通一次即存，只有纯一次性查询不存；`recall` 无结果也会提示补记忆）。
-  自带 `mem serve` 可视化网页管理（筛选/搜索/新建/编辑/删除）。
+- **网站记忆**：按站点保存两类记忆：`fn` 函数记忆（函数名 + 参数/返回值签名 + 结构化 `ops` 操作体，`mem call` 带 `--arg 名称=值` 调用并返回 JSON 结果与逐步 trace）、`note` 站点知识（页面结构/选择器/注意事项）；
+  操作前 `mem recall <url|域名>` 召回，任务完成后默认主动沉淀（跑通一次即存，只有纯一次性查询不存；`recall` 无结果也会提示补记忆）。
+  自带 `mem serve` 可视化网页管理（筛选/搜索/查看签名与操作体/新建/编辑/删除）。
 - **多语言**：终端文案、帮助文档全部走语言包，内置 `zh-CN` / `en-US`。
 - **零第三方依赖**：只用 Python 标准库（含自己实现的极简 WebSocket 服务端），Windows / Linux / macOS 通用。
 
@@ -94,14 +93,13 @@ python main.py type "css=#q" "DOMate" --submit
 python main.py js "document.title"
 python main.py shot out/page.png
 
-# 记忆：操作前先召回，稳定流程再保存
+# 记忆：操作前先召回，稳定流程存成函数（JSON 操作体），用 mem call 调用
 python main.py mem recall https://example.com/orders
-python main.py mem add --site example.com --title "登录流程" \
-  --steps '["type css=#user {{u}}", "type css=#pwd {{p}}", "click text=登录"]'
-python main.py mem run 登录流程 --var u=alice --var p=secret
-python main.py mem add --site mooc1.chaoxing.com --title "打开课程" \
-  --steps '["goto https://mooc1.chaoxing.com/course/{{course_id}}"]'
-python main.py mem run 打开课程 --var course_id=123456
+python main.py mem show example.com/search_order
+python main.py mem call example.com/search_order --arg kw=手机 --arg page=2 --json
+python main.py mem call example.com/search_order --arg kw=手机 --dry-run
+python main.py mem add --site example.com --fn @search_order.json
+python main.py mem add --site example.com --title "订单页结构" --doc "表格在 #orders，导出按钮 text=导出"
 python main.py mem serve --open
 ```
 
@@ -216,14 +214,15 @@ lib/
   ws.py                 极简 WebSocket 服务端实现
   hub.py                客户端注册表 / 命令路由 / 结果等待
   rpc.py                CLI 侧通讯与自动拉起后台服务
-  memory.py             站点记忆存储、站点归一化、召回与统计
+  memory.py             站点记忆存储（v2 函数/知识）、站点归一化、召回与统计
+  interp.py             函数记忆操作解释器（ops 校验、参数/返回值、变量、trace）
   commands/             按功能分类的命令实现
     tab_cmd.py          标签页
     dom_cmd.py          DOM 读取
     act_cmd.py          交互
     script_cmd.py       脚本注入
     page_cmd.py         导航/截图/日志
-    mem_cmd.py          记忆召回/增删改/快捷操作回放/可视化入口
+    mem_cmd.py          记忆召回/增删改/函数调用/可视化入口
     log_cmd.py          日志看板/统计/tail/归档
     sys_cmd.py          服务/配置/自检/帮助
   logbook.py            结构化日志（JSONL + 文本镜像 + 轮转）
@@ -268,7 +267,7 @@ python tests/test_keepalive.py
 # 5) 后台服务：三平台注册方案、单实例约束、演练不落盘（31 项）
 python tests/test_service.py
 
-# 6) 记忆系统：存储/召回/CLI/可视化 API，临时文件隔离，不需要浏览器（63 项）
+# 6) 记忆系统：函数记忆存储、ops 解释器、CLI、可视化 API，临时文件隔离，不需要浏览器（121 项）
 python tests/test_memory.py
 
 # 7) 插件 frame 探测：模拟某个 iframe 卡死，验证顶层命令不被拖死（14 项）

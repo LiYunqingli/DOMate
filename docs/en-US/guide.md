@@ -99,78 +99,124 @@ python main.py js "document.title" --frame top       # top frame
 
 `--frame` is a global option accepted by every command.
 
-### Memory and shortcuts
+### Memory: site functions and notes
 
-Long-term memories are stored per site (domain; scheme, path and `www.` are normalized away):
+Long-term memories are stored per site (domain; scheme, path and `www.` are normalized away), in two kinds:
 
-- `note`: site knowledge such as page layout, stable selectors and caveats.
-- `shortcut`: replayable DOMate command steps (one command per line, without `python main.py`), with `{{variable}}` placeholders.
+- `fn`: a callable function on the site. It has a name (unique per site), a params/returns signature and a structured `ops` body. Calling it validates/defaults args, returns JSON and a per-step trace.
+- `note`: plain site knowledge (page layout, stable selectors, URL patterns, wait conditions, pitfalls). Read-only, not executable.
 
 **Check memory before operating a site:**
 
 ```
-python main.py mem recall https://example.com/orders   # URL / domain / keyword recall, bumps usage stats
+python main.py mem recall https://example.com/orders   # URL / domain / keyword recall; functions show their signature
 python main.py mem recall                              # no argument: uses the selected tab URL
-python main.py mem show <id>                           # full content and steps
+python main.py mem show example.com/search_order       # signature, params, returns, ops
 ```
 
-`tab list` and `page` also hint how many memories exist for the current site; `mem recall` ranks by site match and keyword hits. On a miss it reminds you to save one after the task.
+**Call a function:**
+
+```
+python main.py mem call example.com/search_order --arg kw=phone --arg page=2 --json
+python main.py mem call example.com/search_order --arg kw=phone --dry-run   # expand plan only
+python main.py mem call example.com/search_order --args '{"kw":"phone"}'    # pass several args at once
+```
+
+- Values are coerced to the declared `params` types (`string/int/number/bool/list/object/any`); missing required args or type mismatches fail fast (exit code 2).
+- `--json` returns `result` / `trace` / `elapsed_ms`; failures return `error` (with `step` and `op`) plus `data.steps`.
+- Uses the selected tab and `--tab` / `--frame` as usual.
+
+**Define a function** (write a JSON file, pass `--fn @file.json`):
+
+```json
+{
+  "name": "search_order",
+  "title": "Search orders",
+  "doc": "Search orders by keyword and return the row count",
+  "params": [
+    {"name": "kw", "type": "string", "required": true, "desc": "keyword"},
+    {"name": "page", "type": "int", "default": 1}
+  ],
+  "returns": {"count": "int", "url": "string"},
+  "ops": [
+    {"op": "goto", "url": "https://example.com/orders?page=${args.page}"},
+    {"op": "type", "target": {"css": "#q"}, "text": "${args.kw}"},
+    {"op": "click", "target": {"text": "Search"}},
+    {"op": "expect", "target": {"css": ".result-row"}, "timeout": 8},
+    {"op": "count", "target": {"css": ".result-row"}, "as": "rows"},
+    {"op": "eval", "code": "location.href", "as": "url"},
+    {"op": "return", "value": {"count": "${steps.rows}", "url": "${steps.url}"}}
+  ]
+}
+```
+
+```
+python main.py mem add --site example.com --fn @search_order.json
+python main.py mem add --site example.com --name open_course --params @params.json --ops @ops.json
+python main.py mem update example.com/search_order --fn @search_order_v2.json
+```
+
+**ops syntax**
+
+- Each element is one operation call: `{"op": "name", named fields...}`; saving validates op names, required fields and undeclared arg references.
+- Targets are objects: `{"css": "#id"}`, `{"text": "Sign in"}`, `{"xpath": "//button"}`, `{"index": 3}`, with optional `"index": n`
+  (a string such as `"css=#id@2"` also works). Use `--frame` or an op's `"frame"` field for iframes.
+- Variables: `${args.name}` call args, `${vars.name}` local vars (`set` / `each`), `${steps.name}` a step result bound with `"as"`,
+  with dotted access like `${steps.row.text}`. A whole-string expression keeps its type; embedded expressions interpolate as strings.
+- Data flow: add `"as": "name"` to any op to bind its primary result for later use / `return`.
+- `return` ends the function (`{"op":"return","value": ...}`); declared `returns` are checked for keys and types. No `return` yields `null`.
+
+| op | purpose | fields (required in bold) | bound value |
+| --- | --- | --- | --- |
+| `goto` | open URL | **url**, wait | nav result {url, title} |
+| `back` / `forward` / `reload` | history / refresh | steps / steps / hard | nav result |
+| `click` | click | **target**, double, right, force, wait_nav | summary |
+| `type` | type text | **target**, **text**, clear, submit, delay | summary |
+| `key` | press keys | **keys** (e.g. `Enter`, `Ctrl+A`) | summary |
+| `hover` / `focus` | hover / focus | **target** | summary |
+| `scroll` | scroll | target, by, top, bottom, smooth | summary |
+| `select` | choose option | **target**, value, label, option_index | {value, label} |
+| `check` / `uncheck` | check / uncheck | **target** | summary |
+| `fill` | bulk fill | **fields**: {selector: value} or [{target, text}] | summary |
+| `text` / `html` | read text / HTML | **target** | string |
+| `attr` | read attribute | **target**, **name** | string or null |
+| `count` | count matches | **target** | int |
+| `find` | list matches | **target**, limit | item list |
+| `info` | element details | **target** | object |
+| `wait` | wait for element/text (or gone) | target or text, gone, timeout | bool (timeout is not fatal) |
+| `expect` | like wait, but fails with E_FN_EXPECT | target or text, gone, timeout, message | true |
+| `eval` / `js` | evaluate / inject script | **code**, isolated(js) | JS value |
+| `set` | set local var | **name**, **value** | value |
+| `if` | branch | **when**, **then**[ops], else[ops] | null |
+| `each` | loop over list | **items**, **do**[ops], var, index, collect | count, or collected list |
+| `call` | call another function | **fn**, args | callee return value |
+| `return` | finish with value | **value** | value |
+
+Limits: `call` rejects recursion (E_FN_CALL) and caps depth at 8; `return` is not allowed inside `each`; control commands
+(`mem`, `service`, ...) are not in the op set — functions only drive the page.
 
 **Always save reusable memory before finishing (do not wait to be asked):**
 
 Ask yourself whether what you learned will be needed next time. If any of these is true, run `mem add` immediately (or `mem update` an existing entry):
 
-- A flow of 2+ steps worked (login, open course, search, submit form, export) -> save a `shortcut` with `{{param}}` placeholders; **save after the first success, do not wait for a second run**.
-- You found stable selectors, URL patterns, wait conditions or pitfalls -> save a `note`; if it belongs to an existing shortcut, update that shortcut.
+- A flow of 2+ steps worked (login, open course, search, submit form, export) -> save an `fn` with varying inputs declared as `params`; **save after the first success, do not wait for a second run**.
+- You found stable selectors, URL patterns, wait conditions or pitfalls -> save a `note`; if it belongs to an existing function, `mem update` it.
 - The user says "next time / every time / remember / flow / help me open..." -> must save.
 - A recalled memory went stale and you fixed it -> must `mem update`.
-- Skip only pure one-off reads/lookups, temporary pages, unverified attempts, and secrets (passwords/tokens/cookies; use `{{pass}}` placeholders for login params).
+- Skip only pure one-off reads/lookups, temporary pages, unverified attempts, and secrets (make passwords params and pass them at call time).
 
 Mention `Saved memory <id>: site / title` in your final reply.
 
-**Create, update, delete:**
+**Notes (site knowledge) CRUD:**
 
 ```
 python main.py mem add --site example.com --title "Orders layout" \
-  --content "Order table is #orders; export button text=Export" --tags orders,selectors
-
-python main.py mem add --site example.com --title "Login flow" --steps @steps.txt
-# steps.txt, one command per line:
-#   type css=#user {{user}}
-#   type css=#pass {{pass}}
-#   click text=Sign in
-#   dom wait "css=.user-info"
-
-python main.py mem update <id> --content "New note"    # also --title/--site/--type/--tags/--steps
+  --doc "Order table is #orders; export button text=Export" --tags orders,selectors
+python main.py mem update <id> --doc "New note"        # also --title/--site/--tags/--fn/--ops...
 python main.py mem update <id> --disable               # hidden from recall
 python main.py mem delete <id>
 python main.py mem list --all                          # includes disabled (hidden by default)
 ```
-
-**Run a shortcut:**
-
-```
-python main.py mem run <id> --dry-run                         # expand steps without executing
-python main.py mem run <id> --var user=alice --var pass=xxx   # replaces {{user}} / {{pass}}
-python main.py mem run <id> --continue                        # keep going after a failed step
-```
-
-**Parameterized shortcuts** (e.g. "Open course"):
-
-```
-python main.py mem add --site mooc1.chaoxing.com --title "Open course" \
-  --steps '["goto https://mooc1.chaoxing.com/course/{{course_id}}"]'
-
-python main.py mem run "Open course" --var course_id=123456
-python main.py mem run "Open course" --var "course_name=Advanced Math I"
-```
-
-`{{name}}` placeholders are detected from the steps automatically and listed by `mem recall` / `mem show`.
-Each value is substituted as a single argument, so values with spaces stay intact (add quotes in the step if the argument itself needs quoting).
-
-Steps execute in-process through the normal command handlers using the selected tab and outer global options
-(`--tab`, `--frame`, ...). It stops at the first failure by default; `--json` returns per-step `data` / `error` / duration.
-Control commands (`mem`, `service`, `stop`, `serve`, `config`) are blocked inside shortcuts.
 
 **Web manager:**
 
@@ -178,11 +224,11 @@ Control commands (`mem`, `service`, `stop`, `serve`, `config`) are blocked insid
 python main.py mem serve --open        # http://127.0.0.1:8900/ by default, local only
 ```
 
-The page supports stats cards, keyword search, filters by site/type/tag, detail view, create, edit, enable/disable,
-delete and JSON export.
+The page supports stats cards, keyword search, filters by site/type/tag, signature and ops view, create/edit (JSON for params, returns, ops),
+enable/disable, delete and JSON export.
 
-**Do not store one-off actions.** Memories live in `~/.domate/memories.json` by default (override with
-`memory.file` in `config.json`); use `mem export` / `mem import` to back up or migrate.
+**Do not store one-off actions.** Memories live in `~/.domate/memories.json` by default (override with `memory.file` in `config.json`;
+a legacy v1 file is backed up as `.v1.bak.json` and discarded on first read); use `mem export` / `mem import` to back up or migrate.
 
 ## 4. Workflows
 
@@ -237,7 +283,7 @@ read      dom tree|outline|html|text|find|attr|count|info|wait|frames
 interact  click type key hover scroll select check uncheck focus fill
 script    js / eval
 page      page goto back forward reload shot console events
-memory    mem recall|list|show|add|update|delete|run|serve|export|import|path
+memory    mem recall|list|show|add|update|delete|call|serve|export|import|path
 logs      log serve|stats|tail|path|clear
 ```
 
@@ -317,9 +363,14 @@ E_PORT        port in use — serve --port 8790.
 E_ELEMENT     element missing or invisible — check with dom find, or use --force.
 E_TIMEOUT     page stuck — raise --timeout or run tab stop.
 E_PERM        restricted page (chrome://) — cannot be scripted.
-E_MEMORY      invalid memory file/fields or shortcut steps — read the message; `mem path` locates the file.
-E_MEMORY_NOT_FOUND  no memory for that ID/title — use `mem list --all`.
-E_MEMORY_EXISTS     same title already exists on this site — use `mem update <id>`.
+E_MEMORY      invalid memory file/fields — read the message; `mem path` locates the file.
+E_MEMORY_NOT_FOUND  no memory for that ID/name/title — use `mem list --all`.
+E_MEMORY_EXISTS     same title or function name already exists on this site — use `mem update <ref>`.
+E_FN          invalid function definition or return value mismatch.
+E_FN_ARGS     missing/unknown/mistyped call args (exit code 2) — see `mem show <ref>` for the signature.
+E_FN_VAR      ${...} variable not defined at runtime.
+E_FN_EXPECT   expect assertion timed out.
+E_FN_CALL     recursive call or call depth exceeded.
 
 ## 9. Limitations
 

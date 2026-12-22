@@ -116,7 +116,13 @@
         "last_used": "最近使用",
         "steps": "步骤",
         "content": "内容",
-        "memories": "记忆数"
+        "memories": "记忆数",
+        "name": "函数名",
+        "signature": "签名",
+        "doc": "说明",
+        "params": "参数",
+        "returns": "返回值",
+        "ops": "操作"
     },
     "flag": {
         "active": "活动",
@@ -246,17 +252,12 @@
         "memory_empty": "还没有任何记忆，用 domate mem add 创建",
         "memory_filter_none": "没有符合筛选条件的记忆",
         "memory_recall_title": "相关记忆（{count} 条，查询：{query}）",
-        "memory_recall_hint": "查看详情：domate mem show <id>    运行快捷操作：domate mem run <id>",
+        "memory_recall_hint": "查看详情：domate mem show <id>    调用函数：domate mem call <site>/<name> --arg 名称=值",
         "memory_created": "已创建记忆 {id}：{site} / {title}",
         "memory_updated": "已更新记忆 {id}：{title}",
         "memory_deleted": "已删除记忆 {id}：{site} / {title}",
         "memory_list_hint": "共 {count} 条记忆，文件：{path}",
         "memory_show_hint_run": "这是快捷操作，执行：python main.py mem run {id}",
-        "memory_run_title": "运行快捷操作 {id}：{title}",
-        "memory_run_dry_title": "演练快捷操作 {id}（不执行）：{title}",
-        "memory_run_failed": "第 {index} 步失败：{cmd} → {error}",
-        "memory_run_summary": "快捷操作完成：{passed}/{total} 步，耗时 {ms}ms",
-        "memory_run_summary_fail": "快捷操作失败：通过 {passed}/{total} 步，耗时 {ms}ms",
         "memory_exported": "已导出 {count} 条记忆到 {path}",
         "memory_imported": "导入完成：新增 {created} 条，跳过 {skipped} 条",
         "memory_path_title": "记忆存储",
@@ -265,8 +266,12 @@
         "memory_page_hint": "当前站点有 {count} 条记忆，用 python main.py mem recall {site} 查看",
         "memory_enabled": "已启用",
         "memory_disabled": "已禁用",
-        "memory_params_line": "参数: {params}（运行时用 --var 传值，值含空格会自动保持为一个参数）",
-        "memory_add_tip": "该站点暂无相关记忆。本次任务若跑通流程或摸清选择器/URL 规律，完成后用 python main.py mem add 保存（跑通一次就存）；已有记忆失效则用 mem update 更新。"
+        "memory_params_line": "参数：{params}（用 --arg 名称=值 传入）",
+        "memory_add_tip": "该站点暂无相关记忆。本次任务若跑通可复用流程或摸清选择器/URL 规律，完成后用 python main.py mem add 保存（函数用 --fn @file.json 把可变输入写成参数）；已有记忆失效则用 mem update 更新。",
+        "memory_show_hint_call": "调用：{cmd} --json",
+        "memory_call_title": "调用函数 {id}：{title}",
+        "memory_call_dry_title": "演练调用 {id}（不执行）：{title}",
+        "memory_call_summary": "调用完成，耗时 {ms}ms"
     },
     "help": {
         "title": "{name} {version} · 终端控制浏览器",
@@ -279,7 +284,7 @@
             "domate dom tree --depth 4 看结构，domate dom text \"css=.price\" 取文本",
             "domate js \"document.title\" 求值，domate js @script.js 注入长脚本",
             "所有命令加 --json 输出结构化结果，方便程序/AI 解析",
-            "每次站点任务固定流程：操作前 domate mem recall 查记忆；跑通流程或摸清选择器/URL 规律后 domate mem add 存 note 或 shortcut（参数写 {{name}}，跑通一次就存，不要等用户提醒），汇报前完成并告知用户"
+            "每次站点任务固定流程：操作前 domate mem recall 查记忆；跑通流程后把可变输入参数化，用 mem add --fn 存成函数并用 mem call 调用（返回结构化结果），摸清的选择器/坑存 note；跑通一次就存，不要等用户提醒"
         ],
         "more": "详细文档：domate help --guide   单命令帮助：domate help <命令>",
         "options": "选项",
@@ -1058,13 +1063,13 @@
             ]
         },
         "mem": {
-            "brief": "记忆：站点知识与快捷操作",
-            "desc": "管理按网站归属的长期记忆：note 是站点知识（页面结构、选择器、URL 规律），shortcut 是可回放的命令步骤。每次操作网站：先用 mem recall 查；任务完成后默认用 mem add 沉淀（跑通一次即可，不必等第二次；只有纯一次性查询才不存），参数写 {{name}} 运行时用 --var 传入。",
+            "brief": "记忆：站点函数与站点知识",
+            "desc": "管理按网站归属的长期记忆，分两类：fn 是可调用的函数（签名 params/returns + 结构化 ops 操作体，调用返回 JSON 结果）；note 是站点知识文本（页面结构、选择器、URL 规律、踩坑）。每次操作网站：先用 mem recall 查；任务完成后默认用 mem add 沉淀（跑通一次即可，不必等第二次；只有纯一次性查询才不存），函数里变化的值声明为参数，调用时用 --arg 传入。",
             "examples": [
                 "mem recall https://example.com",
-                "mem list --site example.com",
+                "mem call example.com/search_order --arg kw=手机 --json",
                 "mem show m1a2b3c4",
-                "mem add --site example.com --title \"登录流程\" --type shortcut --steps @steps.txt",
+                "mem add --fn @search.json",
                 "mem serve --open"
             ],
             "related": [
@@ -1073,8 +1078,8 @@
             ]
         },
         "mem_recall": {
-            "brief": "按站点/关键词召回历史记忆",
-            "desc": "调用浏览器工具前先查：传入 URL、域名或关键词，按站点匹配度与关键词命中排序返回启用中的记忆，并累计使用次数。省略 query 时用当前选中标签页的地址；无结果时提示任务完成后补记忆。",
+            "brief": "按站点/关键词召回记忆（返回函数签名）",
+            "desc": "调用浏览器工具前先查：传入 URL、域名或关键词，按站点匹配度与关键词命中排序返回启用中的记忆（函数记忆给出签名与操作预览），并累计使用次数。省略 query 时用当前选中标签页的地址；无结果时提示任务完成后补记忆。",
             "arg": {
                 "query": "URL、域名或关键词；省略时取当前选中标签页地址"
             },
@@ -1088,7 +1093,7 @@
             ],
             "related": [
                 "mem show",
-                "mem run",
+                "mem call",
                 "mem list"
             ]
         },
@@ -1097,14 +1102,14 @@
             "desc": "列出所有记忆，可按站点、类型、标签、关键词筛选；默认隐藏已禁用项。",
             "opt": {
                 "site": "按站点筛选（URL 或域名，含子域）",
-                "type": "按类型筛选：note / shortcut",
+                "type": "按类型筛选：fn（函数）/ note（站点知识）",
                 "tag": "按标签筛选",
                 "q": "按关键词筛选",
                 "all": "包含已禁用的记忆"
             },
             "examples": [
                 "mem list",
-                "mem list --site example.com --type shortcut",
+                "mem list --site example.com --type fn",
                 "mem list --tag 登录 --all --json"
             ],
             "related": [
@@ -1114,62 +1119,71 @@
         },
         "mem_show": {
             "brief": "查看单条记忆详情",
-            "desc": "按 ID（可写前缀）或标题定位一条记忆，输出完整内容、步骤和使用统计。",
+            "desc": "按 ID（可写前缀）、站点/函数名（site/name）或标题定位一条记忆，输出签名、说明、参数、返回值、操作体（函数）或正文（知识）以及使用统计。",
             "arg": {
-                "ref": "记忆 ID（或前缀）或标题"
+                "ref": "记忆 ID（或前缀）、site/name 或标题"
             },
             "examples": [
                 "mem show m1a2b3c4",
-                "mem show 登录流程 --json"
+                "mem show example.com/search_order --json",
+                "mem show 登录流程"
             ],
             "related": [
                 "mem recall",
-                "mem run",
+                "mem call",
                 "mem update"
             ]
         },
         "mem_add": {
-            "brief": "创建记忆（站点知识 / 快捷操作）",
-            "desc": "为某个网站创建记忆。任务完成后默认主动调用：跑通的流程存 shortcut，稳定选择器/URL 规律/踩坑存 note；跑通一次就存，不要等重复第二次；只有纯一次性查询、未验证方案、敏感值不存。shortcut 步骤里变化值写 {{参数}}，运行时 --var 传入；note 需要正文或标签；shortcut 需要步骤。",
+            "brief": "创建记忆（函数记忆 / 站点知识）",
+            "desc": "为某个网站创建记忆，任务完成后默认主动调用：跑通的可复用流程存 fn（参数化输入，操作体是结构化 ops），稳定选择器/URL 规律/踩坑存 note；跑通一次就存，不要等重复第二次；纯一次性查询、未验证方案、敏感值不存。fn 需要 name 与 ops（--fn @file.json 或 --ops），变化的值声明到 params 并用 ${args.名称} 引用；note 需要 --doc 或 --tags。",
             "opt": {
                 "site": "所属网站（URL 或域名）；省略时取当前选中标签页站点",
-                "title": "记忆标题（同一网站不能重名）",
-                "type": "note 站点知识 / shortcut 快捷操作；不指定时有 --steps 自动判定为 shortcut",
-                "content": "正文内容，支持 @文件",
+                "name": "函数名（标识符，如 open_course），同一站点不可重名；fn 必填",
+                "title": "标题（同一站点不能重名）；fn 省略时默认取 name",
+                "type": "fn 函数记忆 / note 站点知识；不指定时给了 --ops/--fn/--name 自动判定为 fn",
+                "doc": "说明/正文，支持 @文件；note 的正文，fn 的函数说明",
                 "tags": "标签，逗号分隔",
-                "steps": "快捷操作步骤：多行文本、JSON 数组或 @文件；每行一条 DOMate 命令（不含 python main.py）；变量写 {{name}}，运行时用 mem run --var name=值 传入"
+                "params": "参数声明 JSON 数组：[{name, type, required, default, desc}]，类型 string/int/number/bool/list/object/any",
+                "returns": "返回值声明 JSON 对象：{字段: 类型}，调用结束时会校验",
+                "ops": "函数体操作数组（JSON 或 @file.json）；也可以直接是完整函数对象 {name, params, returns, ops, ...}",
+                "fn": "完整函数定义 JSON 文件（含 name/params/returns/ops 等），如 --fn @search.json"
             },
             "examples": [
-                "mem add --site example.com --title \"订单页结构\" --content \"订单表格在 #orders，导出按钮 text=导出\" --tags 订单,选择器",
-                "mem add --site mooc1.chaoxing.com --title \"打开课程\" --steps '[\"goto https://mooc1.chaoxing.com/course/{{course_id}}\"]'",
-                "mem add --site example.com --title \"搜索\" --tags 搜索 --steps '[\"type css=#q {{kw}}\", \"key Enter\"]'"
+                "mem add --site example.com --title \"订单页结构\" --doc \"订单表格在 #orders，导出按钮 text=导出\" --tags 订单,选择器",
+                "mem add --site example.com --fn @search_order.json",
+                "mem add --site mooc1.chaoxing.com --name open_course --params '[{\"name\":\"course_id\",\"type\":\"string\"}]' --ops @open_course_ops.json"
             ],
             "related": [
                 "mem update",
-                "mem run",
+                "mem call",
                 "mem recall"
             ]
         },
         "mem_update": {
             "brief": "修改或启停记忆",
-            "desc": "按 ID 或标题修改记忆的站点、标题、类型、内容、标签、步骤，或启用/禁用。只传需要修改的字段。",
+            "desc": "按 ID、site/name 或标题修改记忆的站点、函数名、标题、类型、说明、标签、参数、返回值、操作体，或启用/禁用；也可用 --fn @file.json 整体替换函数定义。只传需要修改的字段。",
             "arg": {
-                "ref": "记忆 ID（或前缀）或标题"
+                "ref": "记忆 ID（或前缀）、site/name 或标题"
             },
             "opt": {
                 "site": "修改所属网站",
+                "name": "修改函数名",
                 "title": "修改标题",
-                "type": "修改类型：note / shortcut",
-                "content": "修改正文，支持 @文件",
+                "type": "修改类型：fn / note",
+                "doc": "修改说明/正文，支持 @文件",
                 "tags": "修改标签（逗号分隔；传空串清空）",
-                "steps": "修改步骤（多行文本、JSON 数组或 @文件）",
+                "params": "修改参数声明 JSON",
+                "returns": "修改返回值声明 JSON",
+                "ops": "修改函数体 ops（JSON 或 @file）",
+                "fn": "用完整函数定义 JSON 文件替换",
                 "enable": "启用这条记忆",
                 "disable": "禁用这条记忆（recall 不再返回）"
             },
             "examples": [
-                "mem update m1a2b3c4 --content \"新说明\"",
+                "mem update m1a2b3c4 --doc \"新说明\"",
                 "mem update m1a2b3c4 --disable",
-                "mem update m1a2b3c4 --steps @new-steps.txt"
+                "mem update example.com/search_order --fn @search_order_v2.json"
             ],
             "related": [
                 "mem show",
@@ -1178,9 +1192,9 @@
         },
         "mem_delete": {
             "brief": "删除记忆",
-            "desc": "按 ID 或标题删除一条记忆，立即生效且不可恢复（可用 mem export 先备份）。",
+            "desc": "按 ID、site/name 或标题删除一条记忆，立即生效且不可恢复（可用 mem export 先备份）。",
             "arg": {
-                "ref": "记忆 ID（或前缀）或标题"
+                "ref": "记忆 ID（或前缀）、site/name 或标题"
             },
             "examples": [
                 "mem delete m1a2b3c4"
@@ -1190,30 +1204,9 @@
                 "mem list"
             ]
         },
-        "mem_run": {
-            "brief": "执行快捷操作",
-            "desc": "按顺序在当前进程内执行 shortcut 的步骤，沿用当前标签页与全局参数；默认遇错即停，--json 返回每步结果。",
-            "arg": {
-                "ref": "快捷操作 ID（或前缀）或标题"
-            },
-            "opt": {
-                "var": "变量替换 KEY=VALUE，可重复；替换步骤里的 {{KEY}}，值含空格也会作为单个参数传入",
-                "dry_run": "只展开并打印步骤，不实际执行",
-                "continue": "某步失败后继续执行后续步骤"
-            },
-            "examples": [
-                "mem run m1a2b3c4",
-                "mem run \"打开课程\" --var course_id=123456",
-                "mem run m1a2b3c4 --dry-run --json"
-            ],
-            "related": [
-                "mem show",
-                "mem add"
-            ]
-        },
         "mem_serve": {
             "brief": "启动记忆可视化管理网页",
-            "desc": "启动本地网页管理记忆：按站点/类型/标签筛选、搜索、查看详情、新建、编辑、删除。默认只监听 127.0.0.1，端口取 config.memory.web_port（默认 8900），可用 --port 覆盖。",
+            "desc": "启动本地网页管理记忆：按站点/类型/标签筛选、搜索、查看函数签名与操作体、新建、编辑、删除。默认只监听 127.0.0.1，端口取 config.memory.web_port（默认 8900），可用 --port 覆盖。",
             "opt": {
                 "host": "监听地址（默认 127.0.0.1）",
                 "open": "启动后自动打开浏览器"
@@ -1243,7 +1236,7 @@
         },
         "mem_import": {
             "brief": "导入记忆 JSON",
-            "desc": "从 mem export 导出的 JSON 文件导入。默认按站点+标题去重合并，--replace 先清空现有记忆再导入。",
+            "desc": "从 mem export 导出的 v2 JSON 文件导入。默认按站点+标题/函数名去重合并，--replace 先清空现有记忆再导入。",
             "arg": {
                 "path": "导入文件路径"
             },
@@ -1266,6 +1259,28 @@
             ],
             "related": [
                 "mem serve"
+            ]
+        },
+        "mem_call": {
+            "brief": "调用函数记忆",
+            "desc": "按 site/name、函数名、ID 或标题找到函数记忆并执行其参数化操作体，返回结构化结果（--json 时含逐步 trace）。参数按签名校验/补默认值，缺必填参数或类型不符直接报错；--dry-run 只展开调用计划不执行。默认沿用当前选中标签页与 --tab/--frame。",
+            "arg": {
+                "ref": "函数引用：site/name、函数名、ID（可前缀）或标题"
+            },
+            "opt": {
+                "arg": "--arg 名称=值，可重复；值按参数声明类型转换（int/bool/list/object）",
+                "args": "--args JSON 对象或 @文件，一次传多个参数，如 --args '{\"kw\":\"手机\"}'",
+                "dry_run": "只展开调用计划（参数已代入），不实际执行"
+            },
+            "examples": [
+                "mem call example.com/search_order --arg kw=手机 --arg page=2",
+                "mem call open_course --arg course_id=123456 --json",
+                "mem call example.com/search_order --arg kw=手机 --dry-run"
+            ],
+            "related": [
+                "mem show",
+                "mem add",
+                "mem recall"
             ]
         }
     }
