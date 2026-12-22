@@ -59,3 +59,41 @@ class BrowserError(DomateError):
 
     def __init__(self, code="E_BROWSER", message=None, hint=None, **fmt):
         super().__init__(code, message=message, hint=hint, **fmt)
+
+
+#: 错误码 -> 进程退出码（cli 与函数调用共用）
+EXIT_CODES = {
+    "E_USAGE": 2,
+    "E_REQUEST": 2,
+    "E_SELECTOR": 2,
+    "E_CONFIG": 2,
+    "E_LANG": 2,
+    "E_JSON": 2,
+    "E_DAEMON": 2,
+    "E_DAEMON_DOWN": 2,
+    "E_DAEMON_START": 2,
+    "E_PORT": 2,
+    "E_NO_BROWSER": 4,
+    "E_BROWSER_GONE": 4,
+    "E_TIMEOUT": 3,
+    "E_DISABLED": 5,
+    "E_PERM": 5,
+    "E_NO_TAB": 1,
+    "E_ELEMENT": 1,
+    "E_SELECTOR_MISS": 1,
+    "E_FRAME": 1,
+    "E_MEMORY": 1,
+    "E_MEMORY_NOT_FOUND": 1,
+    "E_MEMORY_EXISTS": 1,
+    "E_FN": 1,
+    "E_FN_ARGS": 2,
+    "E_FN_VAR": 1,
+    "E_FN_EXPECT": 1,
+    "E_FN_OP": 1,
+    "E_FN_CALL": 1,
+}
+
+
+def exit_code(code):
+    """错误码 -> 退出码；未知码按 1 处理。"""
+    return EXIT_CODES.get(code, 1)

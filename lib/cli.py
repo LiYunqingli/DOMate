@@ -20,36 +20,12 @@ from .commands import (act_cmd, dom_cmd, log_cmd, mem_cmd, page_cmd, script_cmd,
                        service_cmd, sys_cmd, tab_cmd)
 from .config import Config
 from .context import Ctx
-from .errors import DomateError
+from .errors import EXIT_CODES, DomateError, exit_code
 from .i18n import I18n
 from .output import Console
 from .rpc import Rpc
 from .store import State
 
-EXIT_CODES = {
-    "E_USAGE": 2,
-    "E_REQUEST": 2,
-    "E_SELECTOR": 2,
-    "E_CONFIG": 2,
-    "E_LANG": 2,
-    "E_JSON": 2,
-    "E_DAEMON": 2,
-    "E_DAEMON_DOWN": 2,
-    "E_DAEMON_START": 2,
-    "E_PORT": 2,
-    "E_NO_BROWSER": 4,
-    "E_BROWSER_GONE": 4,
-    "E_TIMEOUT": 3,
-    "E_DISABLED": 5,
-    "E_PERM": 5,
-    "E_NO_TAB": 1,
-    "E_ELEMENT": 1,
-    "E_SELECTOR_MISS": 1,
-    "E_FRAME": 1,
-    "E_MEMORY": 1,
-    "E_MEMORY_NOT_FOUND": 1,
-    "E_MEMORY_EXISTS": 1,
-}
 
 
 def _prescan(argv):
@@ -166,7 +142,7 @@ def main(argv=None):
         return code
     except DomateError as exc:
         _report(out, i18n, exc)
-        code = EXIT_CODES.get(exc.code, 1)
+        code = exit_code(exc.code)
         _log_cli(config, argv, code, started, exc.code, exc.message(i18n))
         return code
     except KeyboardInterrupt:

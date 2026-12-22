@@ -4,55 +4,45 @@
 数据默认存到 ~/.domate/memories.json（可用 config.json 的 memory.file 覆盖，
 测试可用环境变量 DOMATE_MEMORY_FILE 临时覆盖），不写进仓库。
 
-每条记忆按站点（域名）归属，分两类：
-  - note     站点知识：页面结构、选择器、注意事项等文字
-  - shortcut 快捷操作：一组可回放的 DOMate 命令（每行一条，去掉 main.py）
+每条记忆按站点（域名）归属，分两类（schema version 2）：
+  - fn    函数记忆：站点上的一个可调用函数，有 name / params / returns / ops
+  - note  站点知识：纯文字说明（页面结构、选择器规律、坑），没有函数体
+
+函数记忆记录结构：
+  {id, site, type:"fn", name, title, doc, tags,
+   params: [{name, type, required, default?, desc}],
+   returns: {字段: 类型},
+   ops: [ {op: "...", ...}, ... ],
+   enabled, created_at, updated_at, last_used_at, use_count}
 
 文件结构：
-{
-  "version": 1,
-  "updated_at": 1760000000.0,
-  "memories": [{id, site, title, type, content, tags, steps, enabled,
-                created_at, updated_at, last_used_at, use_count}, ...]
-}
+  {"version": 2, "updated_at": 1760000000.0, "memories": [...]}
+
+旧版（version 1，shortcut 文本步骤）数据不做迁移：首次读取旧文件时先备份为
+memories.json.v1.bak.json，然后按空库处理，下次保存即覆盖为 v2。
 """
 
 import copy
 import json
 import os
 import re
-import shlex
+import shutil
 import time
 import uuid
 from urllib.parse import urlparse
 
 from .errors import DomateError
+from .interp import NAME_RE, coerce, validate_ops
 
 DEFAULT_FILE = "~/.domate/memories.json"
 ENV_FILE = "DOMATE_MEMORY_FILE"
-TYPES = ("note", "shortcut")
-_VAR_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+SCHEMA_VERSION = 2
+TYPES = ("fn", "note")
+PARAM_TYPES = ("string", "int", "number", "bool", "list", "object", "any")
+RETURN_TYPES = ("string", "int", "number", "bool", "list", "object", "any")
 
 
-def extract_params(steps):
-    """从步骤里提取 {{变量}} 名（按首次出现顺序去重），供 recall/show 提示参数。"""
-    names = []
-    for step in steps or []:
-        for match in _VAR_RE.finditer(str(step)):
-            name = match.group(1)
-            if name not in names:
-                names.append(name)
-    return names
-
-
-def _public(record):
-    """对外返回的记忆副本：附加由 steps 推导的 params，不写回文件。"""
-    item = copy.deepcopy(record)
-    item["params"] = extract_params(item.get("steps"))
-    return item
-
-
-# -------------------------------------------------------------------- 路径
+# -------------------------------------------------------------------- 站点
 def memory_path(config=None):
     """记忆文件绝对路径：环境变量 > config.memory.file > 默认值。"""
     raw = os.environ.get(ENV_FILE)
@@ -68,7 +58,6 @@ def memory_path(config=None):
     return path
 
 
-# -------------------------------------------------------------------- 站点
 _HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$")
 
 
@@ -136,14 +125,17 @@ def counts_for_url(counts, url):
 
 
 # -------------------------------------------------------------------- 字段清洗
-_STEP_DICT_FIELDS = ("cmd", "args")
-
-
-def _quote_arg(value):
-    text = str(value)
-    if not text or re.search(r"\s", text):
-        return shlex.quote(text)
-    return text
+def _jsonish(value, label):
+    """允许 API/CLI 传 JSON 字符串，统一解析成 Python 对象。"""
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return json.loads(text)
+        except ValueError as exc:
+            raise DomateError("E_MEMORY", message="%s 不是合法 JSON：%s" % (label, exc))
+    return value
 
 
 def normalize_tags(value):
@@ -165,32 +157,132 @@ def normalize_tags(value):
     return out
 
 
-def normalize_steps(value):
-    """步骤统一成字符串行列表；接受 list[str]、list[{cmd,args}]、多行文本。"""
+def normalize_params(value):
+    """参数列表：list[{name,type,required,default,desc}] 或 JSON 字符串。"""
     if value is None:
         return []
-    if isinstance(value, str):
-        items = value.splitlines()
-    elif isinstance(value, (list, tuple)):
-        items = list(value)
-    else:
-        raise DomateError("E_MEMORY", message="steps 必须是步骤字符串列表或多行文本")
+    value = _jsonish(value, "params")
+    if not value:
+        return []
+    if not isinstance(value, (list, tuple)):
+        raise DomateError("E_MEMORY", message="params 必须是数组：[{name, type, required, default, desc}]")
     out = []
-    for item in items:
-        if isinstance(item, dict):
-            cmd = str(item.get("cmd") or item.get("command") or "").strip()
-            if not cmd:
-                continue
-            args = item.get("args") or item.get("argv") or []
-            if isinstance(args, str):
-                args = shlex.split(args)
-            line = " ".join([cmd] + [_quote_arg(a) for a in args])
-        else:
-            line = str(item or "").strip()
-        if not line or line.startswith("#"):
-            continue
-        out.append(line)
+    seen = set()
+    for raw in value:
+        if isinstance(raw, str):
+            raw = {"name": raw}
+        if not isinstance(raw, dict):
+            raise DomateError("E_MEMORY", message="params 的元素必须是对象或字符串")
+        name = str(raw.get("name") or "").strip()
+        if not NAME_RE.match(name):
+            raise DomateError("E_MEMORY", message="参数名不合法：%r（需为字母/数字/下划线，且不以数字开头）" % name)
+        if name in seen:
+            raise DomateError("E_MEMORY", message="参数名重复：%s" % name)
+        seen.add(name)
+        ptype = str(raw.get("type") or "string").strip().lower()
+        if ptype not in PARAM_TYPES:
+            raise DomateError("E_MEMORY", message="参数 %s 的类型不支持：%s（可用：%s）"
+                              % (name, ptype, ", ".join(PARAM_TYPES)))
+        has_default = "default" in raw and raw.get("default") is not None
+        item = {
+            "name": name,
+            "type": ptype,
+            "required": bool(raw.get("required", not has_default)),
+            "desc": str(raw.get("desc") or "").strip(),
+        }
+        if has_default:
+            try:
+                item["default"] = coerce(raw["default"], ptype, "参数 %s 的默认值" % name)
+            except DomateError as exc:
+                raise DomateError("E_MEMORY", message=exc.message())
+            item["required"] = False
+        out.append(item)
     return out
+
+
+def normalize_returns(value):
+    """返回值声明：{字段: 类型} 或 JSON 字符串。"""
+    if value is None:
+        return {}
+    value = _jsonish(value, "returns")
+    if not value:
+        return {}
+    if not isinstance(value, dict):
+        raise DomateError("E_MEMORY", message="returns 必须是对象：{字段: 类型}（类型如 string/int/bool/list/object/any）")
+    out = {}
+    for field, ftype in value.items():
+        fname = str(field or "").strip()
+        if not NAME_RE.match(fname):
+            raise DomateError("E_MEMORY", message="returns 字段名不合法：%r" % fname)
+        t = str(ftype or "any").strip().lower()
+        if t not in RETURN_TYPES:
+            raise DomateError("E_MEMORY", message="returns 字段 %s 的类型不支持：%s（可用：%s）"
+                              % (fname, t, ", ".join(RETURN_TYPES)))
+        out[fname] = t
+    return out
+
+
+def normalize_ops(value):
+    """函数体 ops：操作对象数组或 JSON 字符串。"""
+    if value is None or value == [] or value == "":
+        return []
+    value = _jsonish(value, "ops")
+    if not isinstance(value, list):
+        raise DomateError("E_MEMORY", message="ops 必须是操作数组：[{op: ..., ...}]")
+    if not value:
+        return []
+    return copy.deepcopy(value)
+
+
+def _check_title(value, fallback=""):
+    title = str(value if value is not None else fallback).strip()
+    if not title:
+        raise DomateError("E_MEMORY", message="标题不能为空")
+    if len(title) > 160:
+        raise DomateError("E_MEMORY", message="标题过长（最多 160 字）")
+    return title
+
+
+def _clean_type(value):
+    kind = str(value or "").strip().lower()
+    if kind == "function":
+        kind = "fn"
+    if kind == "shortcut":
+        kind = "fn"
+    if kind not in TYPES:
+        raise DomateError("E_MEMORY", message="记忆类型只能是 fn（函数）或 note（站点知识）")
+    return kind
+
+
+def _clean_name(value):
+    name = str(value or "").strip()
+    if not name:
+        return ""
+    if len(name) > 64 or not NAME_RE.match(name):
+        raise DomateError("E_MEMORY", message="函数名不合法：%r（需为字母/数字/下划线，且不以数字开头）" % name)
+    return name
+
+
+def format_param_spec(param):
+    text = param["name"]
+    if not param.get("required", True):
+        text += "?"
+    text += ": " + (param.get("type") or "string")
+    if "default" in param:
+        text += " = " + json.dumps(param["default"], ensure_ascii=False)
+    return text
+
+
+def format_signature(item):
+    """函数签名文本：search(kw: string, page?: int = 1) → {count: int}"""
+    if not isinstance(item, dict) or item.get("type") != "fn":
+        return ""
+    params = item.get("params") or []
+    sig = "%s(%s)" % (item.get("name") or "fn", ", ".join(format_param_spec(p) for p in params))
+    returns = item.get("returns") or {}
+    if returns:
+        sig += " → {" + ", ".join("%s: %s" % (k, v) for k, v in returns.items()) + "}"
+    return sig
 
 
 def _new_id(existing):
@@ -201,48 +293,89 @@ def _new_id(existing):
     raise DomateError("E_MEMORY", message="无法生成唯一记忆 ID")
 
 
-def _clean_title(value):
-    title = str(value or "").strip()
-    if not title:
-        raise DomateError("E_MEMORY", message="标题不能为空")
-    if len(title) > 160:
-        raise DomateError("E_MEMORY", message="标题过长（最多 160 字）")
-    return title
-
-
-def _clean_type(value):
-    kind = str(value or "").strip().lower()
-    if kind not in TYPES:
-        raise DomateError("E_MEMORY", message="记忆类型只能是 note 或 shortcut")
-    return kind
+def _compose_fields(kind, name, title, doc, tags, params, returns, ops):
+    """校验并规范化一条记忆的业务字段。"""
+    kind = _clean_type(kind)
+    norm_tags = normalize_tags(tags)
+    if kind == "fn":
+        name = _clean_name(name)
+        if not name:
+            raise DomateError("E_MEMORY", message="函数记忆需要 name（--name，合法标识符，如 open_course）")
+        params_n = normalize_params(params)
+        returns_n = normalize_returns(returns)
+        ops_n = normalize_ops(ops)
+        if not ops_n:
+            raise DomateError("E_MEMORY", message="函数记忆需要 ops（--ops 或 --fn @file.json，至少一条操作）")
+        validate_ops(ops_n, [p["name"] for p in params_n])
+        return {
+            "name": name,
+            "title": _check_title(title, name),
+            "doc": str(doc or ""),
+            "tags": norm_tags,
+            "params": params_n,
+            "returns": returns_n,
+            "ops": ops_n,
+        }
+    # note
+    if name:
+        raise DomateError("E_MEMORY", message="note 类型不能设置 name / params / returns / ops，需要可执行流程请用 fn")
+    if ops:
+        raise DomateError("E_MEMORY", message="note 类型不能包含 ops，需要可执行流程请用 --type fn")
+    if params is not None and normalize_params(params):
+        raise DomateError("E_MEMORY", message="note 类型不能设置 params")
+    if returns is not None and normalize_returns(returns):
+        raise DomateError("E_MEMORY", message="note 类型不能设置 returns")
+    body = str(doc or "")
+    if not body.strip() and not norm_tags:
+        raise DomateError("E_MEMORY", message="note 记忆至少需要 --doc（正文）或 --tags")
+    return {
+        "name": "",
+        "title": _check_title(title),
+        "doc": body,
+        "tags": norm_tags,
+        "params": [],
+        "returns": {},
+        "ops": [],
+    }
 
 
 def _normalize_record(raw, existing_ids):
     if not isinstance(raw, dict):
         raise DomateError("E_MEMORY", message="记忆文件格式错误：列表元素必须是对象")
-    mid = str(raw.get("id") or "").strip()
-    if not mid:
-        mid = _new_id(existing_ids)
-    existing_ids.add(mid)
     now = time.time()
+    mid = str(raw.get("id") or "").strip() or _new_id(existing_ids)
+    kind = _clean_type(raw.get("type") or ("fn" if raw.get("ops") else "note"))
+    fields = _compose_fields(
+        kind, raw.get("name"), raw.get("title"), raw.get("doc"), raw.get("tags"),
+        raw.get("params"), raw.get("returns"), raw.get("ops"),
+    )
+    existing_ids.add(mid)
     try:
-        kind = _clean_type(raw.get("type") or "note")
-    except DomateError:
-        kind = "note"
-    return {
+        created = float(raw.get("created_at") or now)
+        updated = float(raw.get("updated_at") or created)
+        last_used = float(raw.get("last_used_at") or 0) or None
+        uses = int(raw.get("use_count") or 0)
+    except (TypeError, ValueError):
+        created, updated, last_used, uses = now, now, None, 0
+    record = {
         "id": mid,
-        "site": str(raw.get("site") or "").strip().lower(),
-        "title": str(raw.get("title") or "").strip(),
+        "site": normalize_site(raw.get("site")),
         "type": kind,
-        "content": str(raw.get("content") or ""),
-        "tags": normalize_tags(raw.get("tags")),
-        "steps": normalize_steps(raw.get("steps")),
         "enabled": raw.get("enabled", True) is not False,
-        "created_at": float(raw.get("created_at") or now),
-        "updated_at": float(raw.get("updated_at") or raw.get("created_at") or now),
-        "last_used_at": float(raw.get("last_used_at") or 0) or None,
-        "use_count": int(raw.get("use_count") or 0),
+        "created_at": created,
+        "updated_at": updated,
+        "last_used_at": last_used,
+        "use_count": uses,
     }
+    record.update(fields)
+    return record
+
+
+def _public(record):
+    """对外返回的记忆副本：附加签名文本，不写回文件。"""
+    item = copy.deepcopy(record)
+    item["signature"] = format_signature(item)
+    return item
 
 
 def fmt_time(ts):
@@ -254,19 +387,29 @@ def fmt_time(ts):
         return "-"
 
 
+def _describe_ref(item):
+    if item.get("type") == "fn" and item.get("name"):
+        return "%s/%s（%s）" % (item.get("site") or "-", item["name"], item.get("id"))
+    return "%s（%s）" % (item.get("title") or "-", item.get("id"))
+
+
 # -------------------------------------------------------------------- Store
 class MemoryStore(object):
     """记忆文件读写。每次 save 采用「临时文件 + 原子替换」，避免写一半损坏。"""
 
     def __init__(self, path=None):
         self.path = os.path.abspath(os.path.expanduser(path or memory_path()))
-        self.data = {"version": 1, "updated_at": 0.0, "memories": []}
+        self.data = self._empty()
         self.load()
+
+    @staticmethod
+    def _empty():
+        return {"version": SCHEMA_VERSION, "updated_at": 0.0, "memories": []}
 
     # ------------------------------------------------------------------ 读写
     def load(self):
         if not os.path.isfile(self.path):
-            self.data = {"version": 1, "updated_at": 0.0, "memories": []}
+            self.data = self._empty()
             return self
         try:
             with open(self.path, "r", encoding="utf-8") as fp:
@@ -275,25 +418,47 @@ class MemoryStore(object):
             raise DomateError("E_MEMORY", message="读取记忆文件失败：%s (%s)" % (self.path, exc))
         except ValueError as exc:
             raise DomateError("E_MEMORY", message="记忆文件不是合法 JSON：%s (%s)" % (self.path, exc))
-        if isinstance(raw, list):
-            raw = {"memories": raw}
-        if not isinstance(raw, dict):
-            raise DomateError("E_MEMORY", message="记忆文件格式错误：%s" % self.path)
+        version = 0
+        if isinstance(raw, dict):
+            try:
+                version = int(raw.get("version") or 0)
+            except (TypeError, ValueError):
+                version = 0
+        if version != SCHEMA_VERSION:
+            # 旧版（v1 shortcut / 无版本）不做迁移：备份后按空库处理
+            self._backup_legacy(version)
+            self.data = self._empty()
+            return self
         ids = set()
         memories = []
         for item in raw.get("memories") or []:
-            record = _normalize_record(item, ids)
-            if record["site"]:
-                memories.append(record)
+            try:
+                record = _normalize_record(item, ids)
+            except DomateError:
+                continue
+            memories.append(record)
         self.data = {
-            "version": int(raw.get("version") or 1),
+            "version": SCHEMA_VERSION,
             "updated_at": float(raw.get("updated_at") or 0.0),
             "memories": memories,
         }
         return self
 
+    def _backup_legacy(self, version):
+        """旧版记忆文件备份到旁路文件（只备份一次），不删除原文件。"""
+        suffix = ".v%d.bak.json" % version if version else ".bak.json"
+        backup = self.path + suffix
+        if os.path.exists(backup):
+            return backup
+        try:
+            shutil.copy2(self.path, backup)
+        except (IOError, OSError):
+            return None
+        return backup
+
     def save(self):
         self.data["updated_at"] = time.time()
+        self.data["version"] = SCHEMA_VERSION
         folder = os.path.dirname(self.path) or "."
         try:
             os.makedirs(folder, exist_ok=True)
@@ -318,40 +483,92 @@ class MemoryStore(object):
         items = list(self.memories)
         if not include_disabled:
             items = [m for m in items if m.get("enabled", True)]
-        items.sort(key=lambda m: (m.get("site") or "", m.get("title") or ""))
+        items.sort(key=lambda m: (m.get("site") or "", m.get("name") or "", m.get("title") or ""))
         return [_public(m) for m in items]
 
-    def _raw(self, ref):
+    def _candidates(self, ref):
         text = str(ref or "").strip()
         if not text:
-            return None
+            return []
+        # site/name 形式
+        if "/" in text:
+            site_part, _, name_part = text.partition("/")
+            try:
+                site_key = normalize_site(site_part)
+            except DomateError:
+                site_key = ""
+            if site_key and name_part:
+                low_name = name_part.strip().lower()
+                matches = [m for m in self.memories
+                           if m.get("site") == site_key and m.get("type") == "fn"
+                           and (m.get("name") or "").lower() == low_name]
+                if matches:
+                    return matches
         for item in self.memories:
             if item["id"] == text:
-                return item
+                return [item]
         low = text.lower()
         matches = [m for m in self.memories if m["id"].lower().startswith(low)]
-        if len(matches) == 1:
-            return matches[0]
-        matches = [m for m in self.memories if m["title"].lower() == low]
-        if len(matches) == 1:
-            return matches[0]
-        matches = [m for m in self.memories if low in m["title"].lower()]
-        if len(matches) == 1:
-            return matches[0]
-        return None
+        if matches:
+            return matches
+        matches = [m for m in self.memories
+                   if m.get("type") == "fn" and (m.get("name") or "").lower() == low]
+        if matches:
+            return matches
+        matches = [m for m in self.memories if (m.get("title") or "").lower() == low]
+        if matches:
+            return matches
+        return [m for m in self.memories if low in (m.get("title") or "").lower()]
 
     def resolve(self, ref):
-        item = self._raw(ref)
-        if item is None:
+        text = str(ref or "").strip()
+        if not text:
+            raise DomateError("E_MEMORY_NOT_FOUND", message="找不到记忆：%s" % ref, hint="memories")
+        matches = self._candidates(text)
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            enabled = [m for m in matches if m.get("enabled", True)]
+            if len(enabled) == 1:
+                return enabled[0]
+            chosen = enabled or matches
             raise DomateError(
-                "E_MEMORY_NOT_FOUND",
-                message="找不到记忆：%s" % ref,
-                hint="memories",
+                "E_MEMORY",
+                message="%s 匹配到多条记忆：%s" % (text, "; ".join(_describe_ref(m) for m in chosen[:6])),
+                hint="用 ID、完整 site/name 或标题精确指定，先 mem list 查看",
             )
-        return item
+        raise DomateError(
+            "E_MEMORY_NOT_FOUND",
+            message="找不到记忆：%s" % text,
+            hint="memories",
+        )
 
     def get(self, ref):
         return _public(self.resolve(ref))
+
+    def resolve_fn(self, ref, site=None):
+        """按引用解析一条函数记忆；site 给了时优先在同站点按 name 查。"""
+        text = str(ref or "").strip()
+        if not text:
+            raise DomateError("E_MEMORY_NOT_FOUND", message="找不到函数：%s" % ref, hint="memories")
+        if "/" not in text and site:
+            low = text.lower()
+            same = [m for m in self.memories
+                    if m.get("type") == "fn" and m.get("site") == site
+                    and (m.get("name") or "").lower() == low]
+            if len(same) == 1:
+                return _public(same[0])
+            enabled = [m for m in same if m.get("enabled", True)]
+            if len(enabled) == 1:
+                return _public(enabled[0])
+        item = self.resolve(text)
+        if item.get("type") != "fn":
+            raise DomateError(
+                "E_MEMORY",
+                message="%s 不是函数记忆（type=%s），用 mem show %s 查看说明"
+                        % (item["id"], item.get("type"), item["id"]),
+            )
+        return _public(item)
 
     def list(self, site=None, kind=None, tag=None, query=None, include_disabled=False):
         items = self.all(include_disabled=include_disabled)
@@ -398,8 +615,8 @@ class MemoryStore(object):
             "enabled": sum(1 for m in items if m.get("enabled", True)),
             "disabled": sum(1 for m in items if not m.get("enabled", True)),
             "sites": len({m.get("site") for m in items if m.get("site")}),
+            "functions": sum(1 for m in items if m.get("type") == "fn"),
             "notes": sum(1 for m in items if m.get("type") == "note"),
-            "shortcuts": sum(1 for m in items if m.get("type") == "shortcut"),
             "uses": sum(int(m.get("use_count") or 0) for m in items),
         }
 
@@ -434,22 +651,27 @@ class MemoryStore(object):
                 except ValueError:
                     path = ""
                 parts = [p for p in re.split(r"[^a-z0-9\u4e00-\u9fff]+", path) if len(p) > 1]
-                blob = (item.get("title", "") + " " + item.get("content", "") + " " +
-                        " ".join(item.get("tags") or [])).lower()
+                blob = (item.get("name", "") + " " + item.get("title", "") + " " +
+                        item.get("doc", "") + " " + " ".join(item.get("tags") or [])).lower()
                 for part in parts:
                     if part not in ("www", "index", "html") and part in blob:
                         score += 8
-            elif tokens and _tokens_match(item, tokens):
+            elif tokens and (_tokens_match(item, tokens) or _name_matches(item, tokens)):
+                name = (item.get("name") or "").lower()
                 title = item.get("title", "").lower()
                 tags = [str(t).lower() for t in item.get("tags") or []]
-                content = item.get("content", "").lower()
+                doc = item.get("doc", "").lower()
                 site = (item.get("site") or "").lower()
                 for token in tokens:
+                    if name and token == name:
+                        score += 150
+                    elif name and token in name:
+                        score += 60
                     if token in title:
                         score += 50
                     elif any(token in t or t in token for t in tags if t):
                         score += 35
-                    elif token in content:
+                    elif token in doc:
                         score += 20
                     elif token in site:
                         score += 10
@@ -481,45 +703,31 @@ class MemoryStore(object):
         return _public(item)
 
     # ------------------------------------------------------------------ 增删改
-    def _find_duplicate(self, site, title, exclude_id=None):
-        key = (site or "").lower(), (title or "").strip().lower()
+    def _find_duplicate(self, site, title, name=None, exclude_id=None):
+        title_key = (site or "").lower(), (title or "").strip().lower()
+        name_key = (site or "").lower(), (name or "").strip().lower()
         for item in self.memories:
             if exclude_id and item["id"] == exclude_id:
                 continue
-            if ((item.get("site") or "").lower(), (item.get("title") or "").strip().lower()) == key:
+            if ((item.get("site") or "").lower(), (item.get("title") or "").strip().lower()) == title_key:
+                return item
+            if name and item.get("type") == "fn" and \
+                    ((item.get("site") or "").lower(), (item.get("name") or "").strip().lower()) == name_key:
                 return item
         return None
 
-    def _compose(self, site, title, kind, content, tags, steps):
-        if kind == "shortcut":
-            if not steps:
-                raise DomateError("E_MEMORY", message="快捷操作至少需要一条步骤（--steps）")
-        else:
-            if steps:
-                raise DomateError("E_MEMORY", message="note 类型不能包含步骤，需要步骤请用 --type shortcut")
-            if not str(content or "").strip() and not normalize_tags(tags):
-                raise DomateError("E_MEMORY", message="note 记忆至少需要 --content 或 --tags")
-        return {
-            "site": site,
-            "title": title,
-            "type": kind,
-            "content": str(content or ""),
-            "tags": normalize_tags(tags),
-            "steps": steps if kind == "shortcut" else [],
-        }
-
-    def add(self, site, title, kind="note", content="", tags=None, steps=None,
-            enabled=True, touch=True):
+    def add(self, site, title=None, kind=None, name=None, doc="", tags=None,
+            params=None, returns=None, ops=None, enabled=True, touch=True):
         site = normalize_site(site)
-        title = _clean_title(title)
+        if kind is None:
+            kind = "fn" if (ops is not None or name) else "note"
         kind = _clean_type(kind)
-        parsed_steps = normalize_steps(steps)
-        fields = self._compose(site, title, kind, content, tags, parsed_steps)
-        dup = self._find_duplicate(site, title)
+        fields = _compose_fields(kind, name, title, doc, tags, params, returns, ops)
+        dup = self._find_duplicate(site, fields["title"], fields["name"])
         if dup:
             raise DomateError(
                 "E_MEMORY_EXISTS",
-                message="该网站已有同名记忆：%s（%s）" % (title, dup["id"]),
+                message="该网站已有同名记忆：%s（%s）" % (fields["title"], dup["id"]),
                 hint="改已有记忆用 domate mem update %s ..." % dup["id"],
             )
         now = time.time()
@@ -527,17 +735,14 @@ class MemoryStore(object):
         record = {
             "id": _new_id(existing),
             "site": site,
-            "title": title,
             "type": kind,
-            "content": fields["content"],
-            "tags": fields["tags"],
-            "steps": fields["steps"],
             "enabled": bool(enabled),
             "created_at": now,
             "updated_at": now,
             "last_used_at": None,
             "use_count": 0,
         }
+        record.update(fields)
         self.memories.append(record)
         if touch:
             self.save()
@@ -545,40 +750,50 @@ class MemoryStore(object):
 
     def update(self, ref, touch=True, **changes):
         item = self.resolve(ref)
-        allowed = {"site", "title", "type", "content", "tags", "steps", "enabled"}
-        unknown = [k for k in changes if k not in allowed]
+        aliases = {"content": "doc", "kind": "type"}
+        normalized = {}
+        for key, value in changes.items():
+            normalized[aliases.get(key, key)] = value
+        allowed = {"site", "name", "title", "type", "doc", "tags", "params", "returns", "ops", "enabled"}
+        unknown = [k for k in normalized if k not in allowed]
         if unknown:
             raise DomateError("E_MEMORY", message="不支持修改的字段：%s" % ", ".join(unknown))
-        if not changes:
+        if not normalized:
             raise DomateError("E_USAGE", message="没有指定要修改的内容", hint="mem")
-        site = normalize_site(changes["site"]) if "site" in changes else item["site"]
-        title = _clean_title(changes["title"]) if "title" in changes else item["title"]
-        kind = _clean_type(changes["type"]) if "type" in changes else item["type"]
-        content = changes["content"] if "content" in changes else item["content"]
-        tags = changes["tags"] if "tags" in changes else item["tags"]
-        if "steps" in changes:
-            parsed_steps = normalize_steps(changes["steps"])
-            # 没显式改 type 时，补了步骤就自动升为 shortcut
-            if "type" not in changes and parsed_steps:
-                kind = "shortcut"
+        site = normalize_site(normalized["site"]) if "site" in normalized else item["site"]
+        kind = _clean_type(normalized["type"]) if "type" in normalized else item["type"]
+        if "ops" in normalized and "type" not in normalized and normalized["ops"]:
+            kind = "fn"
+        title = normalized["title"] if "title" in normalized else item["title"]
+        if kind == "note":
+            name = ""
+            params = []
+            returns = {}
+            ops = []
+            if "ops" in normalized and normalize_ops(normalized["ops"]):
+                raise DomateError("E_MEMORY", message="note 类型不能包含 ops，需要可执行流程请用 --type fn")
         else:
-            parsed_steps = item.get("steps") or []
-        if kind == "note" and "steps" in changes and parsed_steps:
-            raise DomateError("E_MEMORY", message="note 类型不能包含步骤，需要步骤请用 --type shortcut")
-        if kind == "shortcut" and not parsed_steps:
-            raise DomateError("E_MEMORY", message="快捷操作至少需要一条步骤（--steps）")
-        fields = self._compose(site, title, kind, content, tags,
-                               parsed_steps if kind == "shortcut" else [])
-        dup = self._find_duplicate(site, title, exclude_id=item["id"])
+            name = normalized["name"] if "name" in normalized else item.get("name")
+            params = normalized["params"] if "params" in normalized else item.get("params")
+            returns = normalized["returns"] if "returns" in normalized else item.get("returns")
+            ops = normalized["ops"] if "ops" in normalized else item.get("ops")
+            if not ops:
+                raise DomateError("E_MEMORY", message="函数记忆需要 ops（至少一条操作）")
+        doc = normalized["doc"] if "doc" in normalized else item.get("doc")
+        tags = normalized["tags"] if "tags" in normalized else item.get("tags")
+        fields = _compose_fields(kind, name, title, doc, tags, params, returns, ops)
+        dup = self._find_duplicate(site, fields["title"], fields["name"], exclude_id=item["id"])
         if dup:
             raise DomateError(
                 "E_MEMORY_EXISTS",
-                message="该网站已有同名记忆：%s（%s）" % (title, dup["id"]),
+                message="该网站已有同名记忆：%s（%s）" % (fields["title"], dup["id"]),
                 hint="改已有记忆用 domate mem update %s ..." % dup["id"],
             )
+        item["site"] = site
+        item["type"] = kind
         item.update(fields)
-        if "enabled" in changes:
-            item["enabled"] = bool(changes["enabled"])
+        if "enabled" in normalized:
+            item["enabled"] = bool(normalized["enabled"])
         item["updated_at"] = time.time()
         if touch:
             self.save()
@@ -594,7 +809,7 @@ class MemoryStore(object):
     # ------------------------------------------------------------------ 导入导出
     def export_data(self):
         return {
-            "version": 1,
+            "version": SCHEMA_VERSION,
             "exported_at": time.time(),
             "memories": self.all(include_disabled=True),
         }
@@ -617,56 +832,38 @@ class MemoryStore(object):
                 skipped += 1
                 continue
             try:
-                site = normalize_site(raw.get("site"))
-                title = _clean_title(raw.get("title"))
-                kind = _clean_type(raw.get("type") or "note")
-                steps = normalize_steps(raw.get("steps"))
-                fields = self._compose(site, title, kind, raw.get("content") or "",
-                                       raw.get("tags"), steps)
+                raw_copy = dict(raw)
+                if not str(raw_copy.get("id") or "").strip() or raw_copy.get("id") in ids:
+                    raw_copy["id"] = ""
+                record = _normalize_record(raw_copy, ids)
             except DomateError:
                 skipped += 1
                 continue
-            if self._find_duplicate(site, title):
+            if self._find_duplicate(record["site"], record["title"], record.get("name")):
                 skipped += 1
                 continue
-            mid = str(raw.get("id") or "").strip()
-            if not mid or mid in ids:
-                mid = _new_id(ids)
-            ids.add(mid)
-            now = time.time()
-            try:
-                created = float(raw.get("created_at") or now)
-                updated = float(raw.get("updated_at") or created)
-                last_used = float(raw.get("last_used_at") or 0) or None
-                uses = int(raw.get("use_count") or 0)
-            except (TypeError, ValueError):
-                created, updated, last_used, uses = now, now, None, 0
-            self.memories.append({
-                "id": mid,
-                "site": site,
-                "title": title,
-                "type": kind,
-                "content": fields["content"],
-                "tags": fields["tags"],
-                "steps": fields["steps"],
-                "enabled": raw.get("enabled", True) is not False,
-                "created_at": created,
-                "updated_at": updated,
-                "last_used_at": last_used,
-                "use_count": uses,
-            })
+            self.memories.append(record)
             imported += 1
         self.save()
         return {"imported": imported, "skipped": skipped}
 
 
+def _name_matches(item, tokens):
+    name = (item.get("name") or "").lower()
+    if not name:
+        return False
+    return all(token in name for token in tokens)
+
+
 def _tokens_match(item, tokens):
+    ops_text = json.dumps(item.get("ops") or [], ensure_ascii=False)
     blob = " ".join([
         item.get("id") or "",
         item.get("site") or "",
+        item.get("name") or "",
         item.get("title") or "",
-        item.get("content") or "",
+        item.get("doc") or "",
         " ".join(item.get("tags") or []),
-        " ".join(item.get("steps") or []),
+        ops_text,
     ]).lower()
     return all(token in blob for token in tokens)

@@ -36,7 +36,7 @@ GROUPS = [
     ("help.group.page", ["page", "goto", "back", "forward", "reload", "shot", "console", "events"]),
     ("help.group.mem", [
         "mem", "mem recall", "mem list", "mem show", "mem add", "mem update",
-        "mem delete", "mem run", "mem serve", "mem export", "mem import", "mem path",
+        "mem delete", "mem call", "mem serve", "mem export", "mem import", "mem path",
     ]),
     ("help.group.log", ["log serve", "log stats", "log tail", "log path", "log clear"]),
 ]

@@ -1,25 +1,31 @@
 # -*- coding: utf-8 -*-
-"""记忆类命令：站点记忆与快捷操作的查询、增删改、回放和可视化入口。"""
+"""记忆类命令：函数记忆（fn）与站点知识（note）的查询、定义、调用与可视化管理。
 
-import contextlib
-import io
+记忆模型（schema v2）：
+  - fn     站点上的可调用函数：name / params / returns / ops（JSON 操作 AST）
+  - note   站点知识文本（页面结构、选择器规律、坑）
+
+命令行入口：
+  mem recall/list/show     查询（recall 输出函数签名）
+  mem add/update/delete    维护（--ops 或 --fn @file.json 定义函数体）
+  mem call                 调用函数：--arg 名称=值 / --args JSON / --dry-run
+  mem serve                可视化管理网页
+"""
+
 import json
 import os
 import re
-import shlex
 import sys
-import time
 
 from .. import helpdoc
 from ..config import ROOT
-from ..errors import DomateError
-from ..memory import (MemoryStore, memory_path, normalize_site, normalize_steps,
-                      fmt_time, site_of_url)
-from ..output import Console
+from ..errors import DomateError, exit_code
+from ..interp import FnFailure, Runner, format_op, plan, prepare_args
+from ..memory import (MemoryStore, fmt_time, memory_path, normalize_site,
+                      site_of_url)
 from . import shared
 
-_VAR_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
-_BLOCKED_ROOT = {"mem", "service", "stop", "serve", "config"}
+_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 # -------------------------------------------------------------------- 公共
@@ -54,58 +60,152 @@ def _parse_tags(raw):
     return [t.strip() for t in re.split(r"[,，]", str(raw)) if t.strip()]
 
 
-def _parse_steps_arg(ctx, raw):
-    """--steps 支持：内联 JSON 数组、@文件（JSON 或多行文本）、内联多行文本。"""
+def _text_arg(ctx, raw):
+    """命令行参数支持 @文件 读取。"""
     if raw is None:
         return None
-    text = ctx.read_file_arg(raw) if str(raw).startswith("@") else str(raw)
-    stripped = text.strip()
-    if not stripped:
-        return []
-    if stripped[:1] in "[{":
+    text = str(raw)
+    if text.startswith("@"):
+        return ctx.read_file_arg(text)
+    return text
+
+
+def _load_fn_spec(ctx, ops_raw, fn_raw):
+    """解析 --fn @file.json 与 --ops（JSON 数组 / 含 ops 的完整函数对象 / @文件）。
+
+    返回从文件或内联 JSON 里读到的字段 dict（spec.get("ops") 总是最终函数体）。
+    """
+    spec = {}
+    if fn_raw is not None:
+        raw = str(fn_raw)
+        path_arg = raw if raw.startswith("@") else "@" + raw
+        text = ctx.read_file_arg(path_arg)
         try:
-            value = json.loads(stripped)
+            data = json.loads(text)
         except ValueError as exc:
-            raise DomateError("E_USAGE", message="steps JSON 解析失败：%s" % exc, hint="mem")
-        return normalize_steps(value)
-    return normalize_steps(text)
+            raise DomateError("E_USAGE", message="--fn 文件不是合法 JSON：%s" % exc)
+        if not isinstance(data, dict):
+            raise DomateError("E_USAGE", message="--fn 文件必须是 JSON 对象（含 name / ops 等字段）")
+        spec.update(data)
+    if ops_raw is not None:
+        text = _text_arg(ctx, ops_raw)
+        stripped = (text or "").strip()
+        if not stripped:
+            spec["ops"] = []
+        else:
+            try:
+                value = json.loads(stripped)
+            except ValueError as exc:
+                raise DomateError("E_USAGE",
+                                  message="ops 需要 JSON 数组（[{op: ...}]）或 @file.json：%s" % exc,
+                                  hint="mem")
+            if isinstance(value, dict):
+                for key, val in value.items():
+                    if key == "ops":
+                        continue
+                    spec.setdefault(key, val)
+                spec["ops"] = value.get("ops")
+            elif isinstance(value, list):
+                spec["ops"] = value
+            else:
+                raise DomateError("E_USAGE", message="ops JSON 必须是数组或含 ops 的对象", hint="mem")
+    return spec
+
+
+def _call_command(item):
+    if item.get("type") != "fn":
+        return ""
+    ref = "%s/%s" % (item.get("site"), item.get("name")) if item.get("site") and item.get("name") \
+        else item.get("id")
+    cmd = "python main.py mem call %s" % ref
+    for param in item.get("params") or []:
+        if param.get("required", True):
+            cmd += " --arg %s=..." % param["name"]
+    return cmd
+
+
+def _render_result(value):
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, indent=2)
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _print_trace(ctx, trace, indent=2):
+    pad = " " * indent
+    for entry in trace or []:
+        mark = ctx.out.paint("✔", "green") if entry.get("ok") else ctx.out.paint("✘", "red")
+        err = entry.get("error") or {}
+        detail = entry.get("call") or format_op_from_entry(entry)
+        line = "%s%s %s  %s" % (pad, mark, shared.clip(detail, 100),
+                                 ctx.out.paint("%sms" % entry.get("dur_ms", 0), "gray"))
+        ctx.out.write(line)
+        if err and entry.get("ok") is False:
+            ctx.out.write("%s   %s" % (pad, err.get("message") or ""))
+        for child in entry.get("steps") or []:
+            _print_trace(ctx, [child], indent + 2)
+
+
+def format_op_from_entry(entry):
+    """trace 条目没有原始 op 定义，这里按可用信息还原一行展示。"""
+    name = entry.get("op") or "?"
+    bits = []
+    if entry.get("fn"):
+        bits.append("fn=%s" % entry["fn"])
+    if entry.get("as"):
+        bits.append("as=%s" % entry["as"])
+    if "value" in entry and entry.get("as"):
+        bits.append("→ %s" % json.dumps(entry["value"], ensure_ascii=False, default=str)[:80])
+    if "result" in entry and entry.get("fn"):
+        bits.append("→ %s" % json.dumps(entry["result"], ensure_ascii=False, default=str)[:80])
+    return "%s(%s)" % (name, ", ".join(bits))
 
 
 def _detail_lines(ctx, item, detailed=False):
     """记忆的文本展示行（供 recall / show 共用）。"""
     lines = []
     tags = item.get("tags") or []
-    meta = [
-        item.get("id"),
-        item.get("site") or "-",
-        item.get("type") or "-",
-    ]
+    meta = [item.get("id"), item.get("site") or "-", item.get("type") or "-"]
     if not item.get("enabled", True):
         meta.append(ctx.text("msg.memory_disabled"))
     if tags:
         meta.append(" ".join("#" + t for t in tags))
     lines.append("  ".join(str(m) for m in meta) + "  |  " + (item.get("title") or ""))
-    content = (item.get("content") or "").strip()
-    if content:
+    doc = (item.get("doc") or "").strip()
+    if item.get("type") == "fn":
+        lines.append("    " + (item.get("signature") or ""))
+        if doc:
+            if detailed:
+                for line in doc.splitlines():
+                    lines.append("    " + line)
+            else:
+                one = " / ".join(l.strip() for l in doc.splitlines() if l.strip())
+                lines.append("    " + shared.clip(one, 140))
+        ops = item.get("ops") or []
         if detailed:
-            for line in content.splitlines():
-                lines.append("    " + line)
+            for i, op in enumerate(ops, 1):
+                lines.append("    %d. %s" % (i, format_op(op, limit=200)))
         else:
-            one = " / ".join(l.strip() for l in content.splitlines() if l.strip())
-            lines.append("    " + shared.clip(one, 140))
-    steps = item.get("steps") or []
-    if steps:
-        if detailed:
-            for i, step in enumerate(steps, 1):
-                lines.append("    %d. %s" % (i, step))
-        else:
-            preview = " → ".join(steps[:3])
-            more = " …(+%d)" % (len(steps) - 3) if len(steps) > 3 else ""
-            lines.append("    " + ctx.text("field.steps") + ": " + shared.clip(preview + more, 140))
-    params = item.get("params") or []
-    if params:
-        spec = " ".join("--var %s=..." % name for name in params)
-        lines.append("    " + ctx.text("msg.memory_params_line", params=spec))
+            preview = " → ".join(format_op(op, limit=60) for op in ops[:3])
+            more = " …(+%d)" % (len(ops) - 3) if len(ops) > 3 else ""
+            lines.append("    " + ctx.text("field.ops") + ": " + shared.clip(preview + more, 140))
+        params = item.get("params") or []
+        if params:
+            spec = " ".join("--arg %s=..." % p["name"] for p in params
+                            if p.get("required", True)) or \
+                   " ".join("--arg %s=..." % p["name"] for p in params[:1])
+            lines.append("    " + ctx.text("msg.memory_params_line", params=spec))
+    else:
+        if doc:
+            if detailed:
+                for line in doc.splitlines():
+                    lines.append("    " + line)
+            else:
+                one = " / ".join(l.strip() for l in doc.splitlines() if l.strip())
+                lines.append("    " + shared.clip(one, 140))
     if detailed:
         lines.append("    " + ctx.text("field.uses") + ": %d   " % int(item.get("use_count") or 0) +
                      ctx.text("field.updated") + ": " + fmt_time(item.get("updated_at")))
@@ -167,10 +267,12 @@ def cmd_mem_list(ctx):
         flags = []
         if not item.get("enabled", True):
             flags.append(ctx.text("msg.memory_disabled"))
+        label = item.get("name") if item.get("type") == "fn" else item.get("title")
         rows.append([
             item.get("id"),
             shared.clip(item.get("site") or "-", 24),
             item.get("type"),
+            shared.clip(label or "-", 30),
             shared.clip(item.get("title") or "-", 36),
             shared.clip(",".join(item.get("tags") or []) or "-", 24),
             item.get("use_count", 0),
@@ -179,10 +281,10 @@ def cmd_mem_list(ctx):
         ])
     ctx.out.table(
         [ctx.text("field.id"), ctx.text("field.site"), ctx.text("field.mem_type"),
-         ctx.text("field.title"), ctx.text("field.tags"), ctx.text("field.uses"),
-         ctx.text("field.updated"), ctx.text("field.state")],
+         ctx.text("field.name"), ctx.text("field.title"), ctx.text("field.tags"),
+         ctx.text("field.uses"), ctx.text("field.updated"), ctx.text("field.state")],
         rows,
-        align=["left", "left", "left", "left", "left", "right", "left", "left"],
+        align=["left", "left", "left", "left", "left", "left", "right", "left", "left"],
     )
     ctx.out.write("")
     ctx.out.info(ctx.text("msg.memory_list_hint", count=len(items), path=store.path))
@@ -196,9 +298,14 @@ def cmd_mem_show(ctx):
     if ctx.emit({"memory": item}):
         return 0
     ctx.out.title("domate mem  %s  %s" % (item["id"], item["title"]))
-    ctx.out.kv([
+    rows = [
         (ctx.text("field.site"), item.get("site")),
         (ctx.text("field.mem_type"), item.get("type")),
+    ]
+    if item.get("type") == "fn":
+        rows.append((ctx.text("field.name"), item.get("name")))
+        rows.append((ctx.text("field.signature"), item.get("signature")))
+    rows += [
         (ctx.text("field.state"), ctx.text("msg.memory_enabled") if item.get("enabled", True)
          else ctx.text("msg.memory_disabled")),
         (ctx.text("field.tags"), ", ".join(item.get("tags") or []) or "-"),
@@ -206,80 +313,110 @@ def cmd_mem_show(ctx):
         (ctx.text("field.updated"), fmt_time(item.get("updated_at"))),
         (ctx.text("field.last_used"), fmt_time(item.get("last_used_at"))),
         (ctx.text("field.uses"), "%d" % int(item.get("use_count") or 0)),
-    ])
-    content = (item.get("content") or "").strip()
-    if content:
+    ]
+    ctx.out.kv(rows)
+    doc = (item.get("doc") or "").strip()
+    if doc:
         ctx.out.write("")
-        ctx.out.write(ctx.out.paint(ctx.text("field.content") + ":", "bold"))
-        for line in content.splitlines():
+        ctx.out.write(ctx.out.paint(ctx.text("field.doc") + ":", "bold"))
+        for line in doc.splitlines():
             ctx.out.write("  " + line)
-    steps = item.get("steps") or []
-    if steps:
+    if item.get("type") == "fn":
+        params = item.get("params") or []
+        if params:
+            ctx.out.write("")
+            ctx.out.write(ctx.out.paint(ctx.text("field.params") + ":", "bold"))
+            for param in params:
+                bits = [param["name"], param.get("type") or "string"]
+                if not param.get("required", True):
+                    bits.append("可选")
+                if "default" in param:
+                    bits.append("默认=" + json.dumps(param["default"], ensure_ascii=False))
+                if param.get("desc"):
+                    bits.append(param["desc"])
+                ctx.out.write("  %-16s %s" % (param["name"], "  ".join(bits[1:])))
+        returns = item.get("returns") or {}
+        if returns:
+            ctx.out.write("")
+            ctx.out.write(ctx.out.paint(ctx.text("field.returns") + ":", "bold"))
+            ctx.out.write("  " + json.dumps(returns, ensure_ascii=False))
+        ops = item.get("ops") or []
         ctx.out.write("")
-        ctx.out.write(ctx.out.paint(ctx.text("field.steps") + ":", "bold"))
-        for i, step in enumerate(steps, 1):
-            ctx.out.write("  %d. %s" % (i, step))
-    params = item.get("params") or []
-    if params:
+        ctx.out.write(ctx.out.paint(ctx.text("field.ops") + ":", "bold"))
+        for i, op in enumerate(ops, 1):
+            ctx.out.write("  %d. %s" % (i, format_op(op, limit=220)))
         ctx.out.write("")
-        ctx.out.info(ctx.text("msg.memory_params_line",
-                              params=" ".join("--var %s=..." % name for name in params)))
-    ctx.out.write("")
-    if item.get("type") == "shortcut":
-        ctx.out.info(ctx.text("msg.memory_show_hint_run", id=item["id"]))
+        ctx.out.info(ctx.text("msg.memory_show_hint_call", cmd=_call_command(item)))
     return 0
 
 
 # -------------------------------------------------------------------- add / update / delete
 def cmd_mem_add(ctx):
     store = _store(ctx)
-    site = ctx.opt("site") or _need_site(ctx)
-    title = ctx.need(ctx.opt("title"))
-    steps = _parse_steps_arg(ctx, ctx.opt("steps"))
-    content = ctx.opt("content")
-    if content is not None:
-        content = ctx.read_file_arg(content)
+    spec = _load_fn_spec(ctx, ctx.opt("ops"), ctx.opt("fn"))
+
+    def pick(cli_value, key):
+        return cli_value if cli_value is not None else spec.get(key)
+
+    site = pick(ctx.opt("site"), "site") or _need_site(ctx)
+    doc = _text_arg(ctx, ctx.opt("doc")) if ctx.opt("doc") is not None else spec.get("doc")
+    params = _text_arg(ctx, ctx.opt("params")) if ctx.opt("params") is not None else spec.get("params")
+    returns = _text_arg(ctx, ctx.opt("returns")) if ctx.opt("returns") is not None else spec.get("returns")
     kind = ctx.opt("type")
-    if kind is None:
-        kind = "shortcut" if steps else "note"
     item = store.add(
-        site, title, kind=kind,
-        content=content or "",
-        tags=_parse_tags(ctx.opt("tags")),
-        steps=steps,
+        site,
+        title=pick(ctx.opt("title"), "title"),
+        kind=kind,
+        name=pick(ctx.opt("name"), "name"),
+        doc=doc or "",
+        tags=ctx.opt("tags") if ctx.opt("tags") is not None else spec.get("tags"),
+        params=params,
+        returns=returns,
+        ops=spec.get("ops"),
     )
     if ctx.emit({"memory": item}):
         return 0
     ctx.out.ok(ctx.text("msg.memory_created", id=item["id"], site=item["site"], title=item["title"]))
+    if item.get("type") == "fn":
+        ctx.out.info(item.get("signature") or "")
+        ctx.out.info(ctx.text("msg.memory_show_hint_call", cmd=_call_command(item)))
     return 0
 
 
 def cmd_mem_update(ctx):
     store = _store(ctx)
     ref = ctx.need(ctx.opt("ref"))
+    spec = _load_fn_spec(ctx, ctx.opt("ops"), ctx.opt("fn"))
     changes = {}
-    if ctx.opt("site") is not None:
-        changes["site"] = ctx.opt("site")
-    if ctx.opt("title") is not None:
-        changes["title"] = ctx.opt("title")
-    if ctx.opt("type") is not None:
-        changes["type"] = ctx.opt("type")
-    if ctx.opt("content") is not None:
-        changes["content"] = ctx.read_file_arg(ctx.opt("content"))
+    for opt_name, key in (("site", "site"), ("name", "name"), ("title", "title"), ("type", "type")):
+        value = ctx.opt(opt_name)
+        if value is not None:
+            changes[key] = value
+    if ctx.opt("doc") is not None:
+        changes["doc"] = _text_arg(ctx, ctx.opt("doc"))
     if ctx.opt("tags") is not None:
-        changes["tags"] = _parse_tags(ctx.opt("tags"))
-    if ctx.opt("steps") is not None:
-        changes["steps"] = _parse_steps_arg(ctx, ctx.opt("steps"))
+        changes["tags"] = ctx.opt("tags")
+    if ctx.opt("params") is not None:
+        changes["params"] = _text_arg(ctx, ctx.opt("params"))
+    if ctx.opt("returns") is not None:
+        changes["returns"] = _text_arg(ctx, ctx.opt("returns"))
+    for key in ("site", "name", "title", "type", "doc", "tags", "params", "returns", "ops"):
+        if key in spec and key not in changes:
+            changes[key] = spec[key]
     if ctx.opt("enable", False):
         changes["enabled"] = True
     if ctx.opt("disable", False):
         changes["enabled"] = False
     if not changes:
-        raise DomateError("E_USAGE", message="没有指定要修改的内容（--title/--content/--steps/...）", hint="mem")
+        raise DomateError("E_USAGE",
+                          message="没有指定要修改的内容（--title/--doc/--ops/--enable/...）",
+                          hint="mem")
     item = store.update(ref, **changes)
     if ctx.emit({"memory": item}):
         return 0
     ctx.out.ok(ctx.text("msg.memory_updated", id=item["id"], title=item["title"]))
+    if item.get("type") == "fn":
+        ctx.out.info(item.get("signature") or "")
     return 0
 
 
@@ -292,226 +429,90 @@ def cmd_mem_delete(ctx):
     return 0
 
 
-# -------------------------------------------------------------------- run
-def _parse_vars(raw_list):
-    out = {}
-    for raw in raw_list or []:
-        text = str(raw)
+# -------------------------------------------------------------------- call
+def _parse_call_args(ctx, ref):
+    raw = {}
+    args_text = ctx.opt("args")
+    if args_text:
+        text = _text_arg(ctx, args_text)
+        try:
+            parsed = json.loads(text)
+        except ValueError as exc:
+            raise DomateError("E_USAGE", message="--args 不是合法 JSON：%s" % exc, hint="mem")
+        if not isinstance(parsed, dict):
+            raise DomateError("E_USAGE", message="--args 需要 JSON 对象 {参数名: 值}", hint="mem")
+        raw.update(parsed)
+    for pair in ctx.opt("arg") or []:
+        text = str(pair)
         if "=" not in text:
-            raise DomateError("E_USAGE", message="--var 格式应为 KEY=VALUE：%s" % text, hint="mem")
+            raise DomateError("E_USAGE", message="--arg 格式应为 名称=值：%s" % text, hint="mem")
         key, value = text.split("=", 1)
         key = key.strip()
-        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
-            raise DomateError("E_USAGE", message="变量名不合法：%s" % key, hint="mem")
-        out[key] = value
-    return out
+        if not _NAME_RE.match(key):
+            raise DomateError("E_USAGE", message="参数名不合法：%s" % key, hint="mem")
+        raw[key] = value
+    return raw
 
 
-def _expand_vars(line, variables, strict=True, source=None):
-    display_line = source if source is not None else line
-
-    def repl(match):
-        name = match.group(1)
-        if name in variables:
-            return str(variables[name])
-        if strict:
-            raise DomateError(
-                "E_USAGE",
-                message="步骤缺少变量 %s：%s" % (name, display_line),
-                hint="运行时用 --var %s=值 传入" % name,
-            )
-        return match.group(0)
-    return _VAR_RE.sub(repl, line)
-
-
-def _expand_args(raw, variables, strict=True):
-    """先按 shell 规则切词，再逐参数替换 {{var}}：参数值含空格也仍是单个参数。"""
-    try:
-        tokens = shlex.split(raw, posix=True)
-    except ValueError as exc:
-        raise DomateError("E_USAGE", message="步骤命令解析失败：%s (%s)" % (raw, exc), hint="mem")
-    return [_expand_vars(tok, variables, strict=strict, source=raw) for tok in tokens]
-
-
-def _argv_text(argv):
-    return " ".join(tok if not re.search(r"\s", tok) else shlex.quote(tok) for tok in argv)
-
-
-def _step_argv(ctx, argv):
-    argv = list(argv)
-    if not argv:
-        raise DomateError("E_USAGE", message="步骤命令为空", hint="mem")
-    root = argv[0]
-    if root in _BLOCKED_ROOT:
-        raise DomateError("E_USAGE", message="快捷操作里不能调用 %s 命令" % root, hint="mem")
-    # 继承外层 --tab / --frame，步骤里自己写了则不覆盖
-    for flag in ("tab", "frame"):
-        value = ctx.opt(flag)
-        if value not in (None, "") and flag not in argv and \
-                not any(tok.startswith("--%s=" % flag) for tok in argv):
-            argv += ["--%s" % flag, str(value)]
-    return argv
-
-
-def _run_step(ctx, parser, step_ctx_parsers, argv, line):
-    """在本地进程里执行一条步骤命令，返回 (ok, data, error, dur_ms)。"""
-    started = time.time()
-    try:
-        argv = _step_argv(ctx, argv)
-        try:
-            with contextlib.redirect_stderr(io.StringIO()):
-                ns = parser.parse_args(argv)
-        except SystemExit:
-            raise DomateError("E_USAGE", message="步骤命令参数错误：%s" % line, hint="mem")
-        handler = getattr(ns, "handler", None)
-        if handler is None:
-            raise DomateError("E_USAGE", message="步骤不是可执行命令：%s" % line, hint="mem")
-        # 每步都用捕获式 json 上下文：命令内部 ctx.emit 的结构化结果被收集，不打印
-        buffer = io.StringIO()
-        capture = Console(color="never", json_mode=True,
-                          max_text=ctx.config.get("output.max_text", 4000), stream=buffer)
-        try:
-            ns.json = True
-        except Exception:
-            pass
-        step_ctx = ctx.spawn(ns, capture)
-        step_ctx.parsers = step_ctx_parsers
-        code = int(handler(step_ctx) or 0)
-        raw = buffer.getvalue().strip()
-        payload = None
-        if raw:
-            try:
-                payload = json.loads(raw)
-            except ValueError:
-                payload = None
-        data = payload.get("data") if isinstance(payload, dict) else None
-        if code == 0:
-            return True, data, None, round((time.time() - started) * 1000, 1)
-        err = {"code": "E_STEP", "message": "步骤退出码 %d" % code}
-        return False, data, err, round((time.time() - started) * 1000, 1)
-    except DomateError as exc:
-        err = {"code": exc.code, "message": exc.message(ctx.i18n)}
-        hint = exc.hint_text(ctx.i18n)
-        if hint:
-            err["hint"] = hint
-        return False, None, err, round((time.time() - started) * 1000, 1)
-    except Exception as exc:  # noqa: BLE001 - 单步异常不能拖垮整个快捷操作
-        return False, None, {"code": "E_INTERNAL", "message": str(exc)}, \
-            round((time.time() - started) * 1000, 1)
-
-
-def cmd_mem_run(ctx):
+def cmd_mem_call(ctx):
     store = _store(ctx)
-    item = store.resolve(ctx.need(ctx.opt("ref")))
-    if item.get("type") != "shortcut":
-        raise DomateError("E_MEMORY", message="%s 不是快捷操作（type=%s），用 mem show %s 查看内容"
-                          % (item["id"], item.get("type"), item["id"]))
-    steps = item.get("steps") or []
-    if not steps:
-        raise DomateError("E_MEMORY", message="快捷操作没有步骤：%s" % item["id"])
-    variables = _parse_vars(ctx.opt("var"))
-    dry_run = bool(ctx.opt("dry_run", False))
-    total = len(steps)
+    item = store.resolve_fn(ctx.need(ctx.opt("ref")))
+    raw_args = _parse_call_args(ctx, item)
+    args = prepare_args(item, raw_args)
+    meta = {
+        "id": item["id"],
+        "site": item["site"],
+        "name": item.get("name"),
+        "title": item.get("title"),
+        "signature": item.get("signature"),
+    }
 
-    if dry_run:
-        planned = []
-        for i, step in enumerate(steps, 1):
-            expanded = _argv_text(_expand_args(step, variables, strict=False))
-            planned.append({"index": i, "cmd": expanded})
-        result = {
-            "memory": {"id": item["id"], "site": item["site"], "title": item["title"]},
-            "dry_run": True,
-            "total": total,
-            "steps": planned,
-        }
+    if ctx.opt("dry_run", False):
+        steps = plan(item, args, store=store)
+        result = {"memory": meta, "dry_run": True, "args": args,
+                  "total": len(steps), "steps": steps}
         if ctx.emit(result):
             return 0
-        ctx.out.title(ctx.text("msg.memory_run_dry_title", id=item["id"], title=item["title"]))
-        for row in planned:
-            ctx.out.write("  %d. %s" % (row["index"], row["cmd"]))
+        ctx.out.title(ctx.text("msg.memory_call_dry_title", id=item["id"],
+                               title=item.get("title") or item.get("name") or ""))
+        for row in steps:
+            ctx.out.write("  %d. %s" % (row["index"], row["call"]))
         return 0
 
-    from .. import cli as cli_mod
-    parser, _common = cli_mod.build_parser(ctx.i18n)
-
-    started = time.time()
-    results = []
-    passed = 0
-    failed = 0
-    stop_on_error = not bool(ctx.opt("cont", False))
-    first_error = None
-    if not ctx.json_mode:
-        ctx.out.title(ctx.text("msg.memory_run_title", id=item["id"], title=item["title"]))
-    for i, raw_step in enumerate(steps, 1):
+    runner = Runner(ctx, store=store)
+    try:
+        value, trace, elapsed = runner.run(item, args)
+    except FnFailure as exc:
+        result = {"memory": meta, "ok": False, "args": args,
+                  "elapsed_ms": exc.elapsed_ms, "steps": exc.trace}
         try:
-            argv = _expand_args(raw_step, variables, strict=True)
-            line = _argv_text(argv)
-        except DomateError as exc:
-            entry = {"index": i, "cmd": raw_step, "ok": False,
-                     "error": {"code": exc.code, "message": exc.message(ctx.i18n)}}
-            results.append(entry)
-            failed += 1
-            if first_error is None:
-                first_error = entry["error"]
-            if not ctx.json_mode:
-                ctx.out.write("  %s %d/%d %s" % (ctx.out.paint("✘", "red"), i, total, raw_step))
-                ctx.out.error(exc.message(ctx.i18n), exc.hint_text(ctx.i18n))
-            if stop_on_error:
-                break
-            continue
-        ok, data, err, dur = _run_step(ctx, parser, ctx.parsers, argv, line)
-        entry = {"index": i, "cmd": line, "ok": bool(ok), "dur_ms": dur}
-        if data is not None:
-            entry["data"] = data
-        if err:
-            entry["error"] = err
-        results.append(entry)
-        if ok:
-            passed += 1
-            if not ctx.json_mode:
-                ctx.out.write("  %s %d/%d %s  %s" % (
-                    ctx.out.paint("✔", "green"), i, total,
-                    shared.clip(line, 90), ctx.out.paint("%sms" % dur, "gray")))
+            store.touch(item["id"])
+        except Exception:
+            pass
+        if ctx.json_mode:
+            ctx.out.json_out({"ok": False, "error": exc.to_dict(), "data": result})
         else:
-            failed += 1
-            if first_error is None:
-                first_error = err
-            if not ctx.json_mode:
-                ctx.out.write("  %s %d/%d %s" % (ctx.out.paint("✘", "red"), i, total, line))
-                msg = (err or {}).get("message") or "执行失败"
-                ctx.out.error(ctx.text("msg.memory_run_failed", index=i, cmd=line, error=msg))
-            if stop_on_error:
-                break
+            ctx.out.title(ctx.text("msg.memory_call_title", id=item["id"],
+                                   title=item.get("title") or item.get("name") or ""))
+            _print_trace(ctx, exc.trace)
+            ctx.out.error(exc.message(), exc.hint_text(ctx.i18n))
+        return exit_code(exc.code)
 
-    elapsed = round((time.time() - started) * 1000, 1)
-    overall = failed == 0
-    result = {
-        "memory": {"id": item["id"], "site": item["site"], "title": item["title"]},
-        "ok": overall,
-        "total": total,
-        "passed": passed,
-        "failed": failed,
-        "elapsed_ms": elapsed,
-        "steps": results,
-    }
+    result = {"memory": meta, "ok": True, "args": args, "result": value,
+              "elapsed_ms": elapsed, "steps": trace}
     try:
         store.touch(item["id"])
     except Exception:
         pass
-
-    if ctx.json_mode:
-        if overall:
-            ctx.emit(result)
-            return 0
-        ctx.out.json_out({"ok": False, "error": first_error or {"code": "E_STEP", "message": "执行失败"},
-                          "data": result})
-        return 1
-
-    if overall:
-        ctx.out.ok(ctx.text("msg.memory_run_summary", passed=passed, total=total, ms=elapsed))
-    else:
-        ctx.out.warn(ctx.text("msg.memory_run_summary_fail", passed=passed, total=total, ms=elapsed))
-    return 0 if overall else 1
+    if ctx.emit(result):
+        return 0
+    ctx.out.title(ctx.text("msg.memory_call_title", id=item["id"],
+                           title=item.get("title") or item.get("name") or ""))
+    _print_trace(ctx, trace)
+    ctx.out.ok(ctx.text("msg.memory_call_summary", ms=elapsed))
+    ctx.out.write("")
+    ctx.out.write(ctx.out.paint("→", "bold") + " " + _render_result(value))
+    return 0
 
 
 # -------------------------------------------------------------------- serve / export / import / path
@@ -610,7 +611,7 @@ def register(subparsers, common):
                        help=i18n.t("cmd.mem_list.brief"),
                        description=i18n.t("cmd.mem_list.desc"))
     p.add_argument("--site", default=None, help=i18n.t("cmd.mem_list.opt.site"))
-    p.add_argument("--type", default=None, choices=["note", "shortcut"],
+    p.add_argument("--type", default=None, choices=["fn", "note"],
                    help=i18n.t("cmd.mem_list.opt.type"))
     p.add_argument("--tag", default=None, help=i18n.t("cmd.mem_list.opt.tag"))
     p.add_argument("--q", default=None, help=i18n.t("cmd.mem_list.opt.q"))
@@ -623,29 +624,31 @@ def register(subparsers, common):
     p.add_argument("ref", help=i18n.t("cmd.mem_show.arg.ref"))
     p.set_defaults(handler=cmd_mem_show)
 
+    def add_definition_options(target, update=False):
+        target.add_argument("--site", default=None, help=i18n.t("cmd.mem_add.opt.site"))
+        target.add_argument("--name", default=None, help=i18n.t("cmd.mem_add.opt.name"))
+        target.add_argument("--title", default=None, help=i18n.t("cmd.mem_add.opt.title"))
+        target.add_argument("--type", default=None, choices=["fn", "note"],
+                            help=i18n.t("cmd.mem_add.opt.type"))
+        target.add_argument("--doc", "--content", dest="doc", default=None,
+                            help=i18n.t("cmd.mem_add.opt.doc"))
+        target.add_argument("--tags", default=None, help=i18n.t("cmd.mem_add.opt.tags"))
+        target.add_argument("--params", default=None, help=i18n.t("cmd.mem_add.opt.params"))
+        target.add_argument("--returns", default=None, help=i18n.t("cmd.mem_add.opt.returns"))
+        target.add_argument("--ops", default=None, help=i18n.t("cmd.mem_add.opt.ops"))
+        target.add_argument("--fn", default=None, help=i18n.t("cmd.mem_add.opt.fn"))
+
     p = sub.add_parser("add", parents=[global_parser],
                        help=i18n.t("cmd.mem_add.brief"),
                        description=i18n.t("cmd.mem_add.desc"))
-    p.add_argument("--site", default=None, help=i18n.t("cmd.mem_add.opt.site"))
-    p.add_argument("--title", required=True, help=i18n.t("cmd.mem_add.opt.title"))
-    p.add_argument("--type", default=None, choices=["note", "shortcut"],
-                   help=i18n.t("cmd.mem_add.opt.type"))
-    p.add_argument("--content", default=None, help=i18n.t("cmd.mem_add.opt.content"))
-    p.add_argument("--tags", default=None, help=i18n.t("cmd.mem_add.opt.tags"))
-    p.add_argument("--steps", default=None, help=i18n.t("cmd.mem_add.opt.steps"))
+    add_definition_options(p)
     p.set_defaults(handler=cmd_mem_add)
 
     p = sub.add_parser("update", parents=[global_parser],
                        help=i18n.t("cmd.mem_update.brief"),
                        description=i18n.t("cmd.mem_update.desc"))
     p.add_argument("ref", help=i18n.t("cmd.mem_update.arg.ref"))
-    p.add_argument("--site", default=None, help=i18n.t("cmd.mem_add.opt.site"))
-    p.add_argument("--title", default=None, help=i18n.t("cmd.mem_add.opt.title"))
-    p.add_argument("--type", default=None, choices=["note", "shortcut"],
-                   help=i18n.t("cmd.mem_add.opt.type"))
-    p.add_argument("--content", default=None, help=i18n.t("cmd.mem_add.opt.content"))
-    p.add_argument("--tags", default=None, help=i18n.t("cmd.mem_add.opt.tags"))
-    p.add_argument("--steps", default=None, help=i18n.t("cmd.mem_add.opt.steps"))
+    add_definition_options(p, update=True)
     state_group = p.add_mutually_exclusive_group()
     state_group.add_argument("--enable", action="store_true", help=i18n.t("cmd.mem_update.opt.enable"))
     state_group.add_argument("--disable", action="store_true", help=i18n.t("cmd.mem_update.opt.disable"))
@@ -657,15 +660,16 @@ def register(subparsers, common):
     p.add_argument("ref", help=i18n.t("cmd.mem_delete.arg.ref"))
     p.set_defaults(handler=cmd_mem_delete)
 
-    p = sub.add_parser("run", parents=[global_parser],
-                       help=i18n.t("cmd.mem_run.brief"),
-                       description=i18n.t("cmd.mem_run.desc"))
-    p.add_argument("ref", help=i18n.t("cmd.mem_run.arg.ref"))
-    p.add_argument("--var", action="append", default=None, metavar="KEY=VALUE",
-                   help=i18n.t("cmd.mem_run.opt.var"))
-    p.add_argument("--dry-run", action="store_true", help=i18n.t("cmd.mem_run.opt.dry_run"))
-    p.add_argument("--continue", dest="cont", action="store_true", help=i18n.t("cmd.mem_run.opt.continue"))
-    p.set_defaults(handler=cmd_mem_run)
+    p = sub.add_parser("call", parents=[global_parser],
+                       help=i18n.t("cmd.mem_call.brief"),
+                       description=i18n.t("cmd.mem_call.desc"))
+    p.add_argument("ref", help=i18n.t("cmd.mem_call.arg.ref"))
+    p.add_argument("--arg", action="append", default=None, metavar="KEY=VALUE",
+                   help=i18n.t("cmd.mem_call.opt.arg"))
+    p.add_argument("--args", default=None,
+                   help=i18n.t("cmd.mem_call.opt.args"))
+    p.add_argument("--dry-run", action="store_true", help=i18n.t("cmd.mem_call.opt.dry_run"))
+    p.set_defaults(handler=cmd_mem_call)
 
     p = sub.add_parser("serve", parents=[global_parser],
                        help=i18n.t("cmd.mem_serve.brief"),
