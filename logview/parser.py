@@ -176,7 +176,8 @@ def parse_text_line(line):
         "src": "",
         "msg": body.strip(),
     }
-    rec.update({k: v for k, v in fields.items() if v not in ("", None)})
+    rec.update({k: v for k, v in fields.items()
+                if v not in ("", None) and k not in rec})
     return rec
 
 
