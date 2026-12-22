@@ -21,6 +21,13 @@ let tabSyncTimer = null;
 // 索引跨 frame 全局编号，点 `click 3` 时靠这张表找到元素所在的 frame。
 const idxMaps = new Map();
 
+// frame 探测状态：tabId -> { childIds: number[], slow: boolean }
+// slow=true 表示该标签页出现过卡死的 frame，之后不再整体 allFrames 探测，
+// 改用后台广播让各 frame 自报家门；标签页导航时整条状态清空。
+const frameState = new Map();
+// 广播探测的待收集器：reqId -> { tabId, frames, timer, finish }
+const frameCollectors = new Map();
+
 // 重连节奏：
 //   断线后的头 15 秒（大概率是本地服务刚重启），用 250ms 起步的快重试，
 //   这样服务一端口就绪就能立刻连上，用户几乎看不到空窗；
@@ -277,11 +284,18 @@ function scheduleTabSync() {
         try { chrome.tabs[name].addListener(() => scheduleTabSync()); } catch (e) { /* 忽略 */ }
     });
 
-chrome.tabs.onRemoved.addListener((tabId) => { idxMaps.delete(tabId); });
+chrome.tabs.onRemoved.addListener((tabId) => {
+    idxMaps.delete(tabId);
+    frameState.delete(tabId);
+    debuggerRefs.delete(tabId);
+});
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     // 页面或 iframe 导航后旧索引全部失效
-    if (changeInfo.url || changeInfo.status === 'loading') idxMaps.delete(tabId);
+    if (changeInfo.url || changeInfo.status === 'loading') {
+        idxMaps.delete(tabId);
+        frameState.delete(tabId);
+    }
     if (changeInfo.url || changeInfo.title || changeInfo.status === 'complete') {
         scheduleTabSync();
     }
@@ -400,76 +414,221 @@ function sendToTab(tabId, message, timeout, frameId) {
     });
 }
 
-// 探测标签页内所有 frame（含跨域 iframe），并给缺少内容脚本的 frame 补注入。
-// 返回 [{frameId, url, title, bridge, engine, focus}]，顶层 frame 永远排第一。
-async function ensureContent(tabId) {
-    let frames;
+// -------------------------------------------------------------------- frame 探测与注入
+// chrome.scripting.executeScript 没有超时参数：只要目标 frame 的渲染进程卡死、
+// 被原生弹窗/同步脚本堵住，或还在加载，allFrames 调用就会一直 pending。
+// 旧实现让每个页面命令都先等 allFrames，单个坏 iframe 就能拖死整页所有命令
+// （js / dom * / page / key 全部超时）。现在的策略：
+//   1. 顶层 frame 永远单独探测并加超时，不依赖任何子 frame；
+//   2. 子 frame 整体探测加超时，一旦超时就永久切到「慢页面」模式（直到标签页
+//      导航），改走内容脚本自报家门：tabs.sendMessage 不带 frameId 广播，各
+//      frame 通过 runtime.sendMessage 返回，后台从 sender.frameId 拿到真实 id。
+//      不再重复发起会卡住的 allFrames 调用；
+//   3. engine.js / content.js 逐 frame 注入同样加超时，子 frame 失败直接跳过。
+const PROBE_TOP_TIMEOUT_MS = 5000;
+const PROBE_ALL_TIMEOUT_MS = 1200;
+const PROBE_CHILD_TIMEOUT_MS = 1200;
+const INJECT_TOP_TIMEOUT_MS = 5000;
+const INJECT_CHILD_TIMEOUT_MS = 1500;
+const PROBE_WAIT_FRAME_TIMEOUT_MS = 1500;
+const BROADCAST_WAIT_MS = 250;
+
+function withTimeout(promise, ms, message) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            reject(mkError('E_TIMEOUT', message || ('操作超时（' + ms + 'ms）'), 'timeout'));
+        }, ms);
+        Promise.resolve(promise).then(
+            (value) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(value);
+            },
+            (err) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                reject(err);
+            }
+        );
+    });
+}
+
+function frameProbeFunc() {
+    const el = document.activeElement;
+    let bridge = false;
     try {
-        frames = await probeFrames(tabId);
-    } catch (err) {
-        throw mkError('E_PERM', '无法在该页面注入脚本（chrome:// 等受限页面）：' + ((err && err.message) || err), 'browser');
+        const ref = window.__DOMATE_BRIDGE__;
+        bridge = !!(ref && typeof ref.alive === 'function' && ref.alive());
+    } catch (e) {
+        bridge = false;
     }
-    const missing = frames.filter((f) => !f.bridge || !f.engine).map((f) => f.frameId);
-    if (missing.length) {
+    return {
+        url: location.href,
+        title: document.title,
+        bridge: bridge,
+        engine: !!window.DOMateEngine,
+        focus: document.hasFocus(),
+        active: !!(el && el !== document.body && el !== document.documentElement)
+    };
+}
+
+function toFrameEntry(result) {
+    const v = (result && result.result) || {};
+    return {
+        frameId: result.frameId,
+        url: v.url || '',
+        title: v.title || '',
+        bridge: !!v.bridge,
+        engine: !!v.engine,
+        focus: !!v.focus,
+        active: !!v.active
+    };
+}
+
+async function probeFrame(tabId, frameId, timeoutMs) {
+    const results = await withTimeout(
+        chrome.scripting.executeScript({
+            target: { tabId: tabId, frameIds: [frameId] },
+            func: frameProbeFunc
+        }),
+        timeoutMs,
+        '探测 frame ' + frameId + ' 超时（' + timeoutMs + 'ms）'
+    );
+    const entry = (results || []).find((r) => r.frameId === frameId) || (results || [])[0];
+    return entry ? toFrameEntry(entry) : null;
+}
+
+// 广播探测：消息不指定 frameId 时 Chrome 会发给标签页内所有 frame，
+// 各 frame 的 content.js 收到 __who 后通过 runtime.sendMessage 回报，
+// 后台从 sender.frameId 拿到真实 frameId。卡死的 frame 不回包就直接缺席，
+// 不会阻塞其它 frame。
+function collectFramesByBroadcast(tabId, waitMs) {
+    return new Promise((resolve) => {
+        const req = 'fp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+        const frames = new Map();
+        let finished = false;
+        const finish = () => {
+            if (finished) return;
+            finished = true;
+            const collector = frameCollectors.get(req);
+            if (collector) clearTimeout(collector.timer);
+            frameCollectors.delete(req);
+            resolve(Array.from(frames.values()));
+        };
+        const timer = setTimeout(finish, waitMs);
+        frameCollectors.set(req, { tabId: tabId, frames: frames, timer: timer, finish: finish });
         try {
-            await chrome.scripting.executeScript({
-                target: { tabId: tabId, frameIds: missing },
-                files: ['engine.js', 'content.js']
+            chrome.tabs.sendMessage(tabId, { op: '__who', req: req }, () => {
+                void chrome.runtime.lastError;  // 部分 frame 没响应属正常
             });
         } catch (err) {
-            // 个别受限 frame 注入失败不能拖垮整页：逐个重试，失败的跳过
-            for (const fid of missing) {
-                try {
-                    await chrome.scripting.executeScript({
-                        target: { tabId: tabId, frameIds: [fid] },
-                        files: ['engine.js', 'content.js']
-                    });
-                } catch (e2) { /* 跳过该 frame */ }
-            }
+            finish();
+        }
+    });
+}
+
+// 探测标签页内的 frame，并给缺少内容脚本的 frame 补注入。
+// 返回 [{frameId, url, title, bridge, engine, focus, active}]，顶层永远排第一。
+async function ensureContent(tabId) {
+    const frames = await probeFrames(tabId);
+
+    const missing = frames.filter((f) => !f.bridge || !f.engine);
+    if (missing.length) {
+        const injectInto = (frame, ms) => withTimeout(
+            chrome.scripting.executeScript({
+                target: { tabId: tabId, frameIds: [frame.frameId] },
+                files: ['engine.js', 'content.js']
+            }),
+            ms,
+            '向 frame ' + frame.frameId + ' 注入脚本超时（' + ms + 'ms）'
+        ).then(() => {
+            frame.bridge = true;
+            frame.engine = true;
+        });
+
+        const topMissing = missing.find((f) => f.frameId === 0);
+        if (topMissing) {
+            // 顶层注入失败必须报错，否则后续命令全都无从谈起
+            await injectInto(topMissing, INJECT_TOP_TIMEOUT_MS);
+        }
+        const childMissing = missing.filter((f) => f.frameId !== 0);
+        if (childMissing.length) {
+            // 子 frame 并行补注入，失败/超时直接跳过，不拖累顶层
+            await Promise.all(childMissing.map((f) =>
+                injectInto(f, INJECT_CHILD_TIMEOUT_MS).catch(() => {})));
         }
     }
     return frames;
 }
 
 async function probeFrames(tabId) {
-    const probe = function () {
-        const el = document.activeElement;
-        return {
-            url: location.href,
-            title: document.title,
-            bridge: !!window.__DOMATE_BRIDGE__,
-            engine: !!window.DOMateEngine,
-            focus: document.hasFocus(),
-            active: !!(el && el !== document.body && el !== document.documentElement)
-        };
-    };
-    let results;
-    try {
-        results = await chrome.scripting.executeScript({
-            target: { tabId: tabId, allFrames: true },
-            func: probe
-        });
-    } catch (err) {
-        // 页面里存在不可注入的 frame 时 allFrames 可能整体失败，退回顶层再试
-        results = await chrome.scripting.executeScript({
-            target: { tabId: tabId, frameIds: [0] },
-            func: probe
-        });
+    let state = frameState.get(tabId);
+    if (!state) {
+        state = { childIds: [], slow: false };
+        frameState.set(tabId, state);
     }
-    const frames = (results || []).map((r) => {
-        const v = r.result || {};
-        return {
-            frameId: r.frameId,
-            url: v.url || '',
-            title: v.title || '',
-            bridge: !!v.bridge,
-            engine: !!v.engine,
-            focus: !!v.focus,
-            active: !!v.active
-        };
-    });
-    // 顶层固定排第一，其余保持浏览器返回的 frame 顺序
-    frames.sort((a, b) => (a.frameId === 0 ? 0 : 1) - (b.frameId === 0 ? 0 : 1));
+
+    // 1) 顶层单独探测，必须有结果
+    let top;
+    try {
+        top = await probeFrame(tabId, 0, PROBE_TOP_TIMEOUT_MS);
+    } catch (err) {
+        const text = (err && err.message) || String(err);
+        if (/No tab with id/i.test(text)) throw mkError('E_NO_TAB', '标签页已关闭');
+        if (err && err.code === 'E_TIMEOUT') {
+            throw mkError('E_TIMEOUT',
+                '页面主框架无响应（' + PROBE_TOP_TIMEOUT_MS + 'ms 内未返回）', 'timeout');
+        }
+        if (/Cannot access|Missing host permission|extensions gallery|cannot be scripted/i.test(text)) {
+            throw mkError('E_PERM', '无法在该页面注入脚本（chrome:// 等受限页面）：' + text, 'browser');
+        }
+        throw err;
+    }
+    if (!top) throw mkError('E_TIMEOUT', '页面主框架没有返回探测结果', 'timeout');
+
+    // 2) 子 frame：正常页面整体探测一次（快）；慢页面只广播自报家门 + 探测缓存 id
+    let children = [];
+    if (state.slow) {
+        children = await collectFramesByBroadcast(tabId, BROADCAST_WAIT_MS);
+        if (!children.length) {
+            // 广播没人回（например扩展刚重载，子 frame 还没有新内容脚本）：只探缓存过的 id
+            const cached = state.childIds || [];
+            if (cached.length) {
+                children = (await Promise.all(cached.map((fid) =>
+                    probeFrame(tabId, fid, PROBE_CHILD_TIMEOUT_MS).catch(() => null))))
+                    .filter(Boolean);
+            }
+        }
+    } else {
+        try {
+            const results = await withTimeout(
+                chrome.scripting.executeScript({
+                    target: { tabId: tabId, allFrames: true },
+                    func: frameProbeFunc
+                }),
+                PROBE_ALL_TIMEOUT_MS,
+                '探测页面全部 frame 超时（' + PROBE_ALL_TIMEOUT_MS + 'ms）'
+            );
+            children = (results || []).map(toFrameEntry).filter((f) => f.frameId !== 0);
+            state.childIds = children.map((f) => f.frameId);
+        } catch (err) {
+            // 有 frame 卡死/不可注入：永久切到慢模式（该标签页导航后重置），
+            // 改用广播拿仍能响应的子 frame，避免反复发起会挂住的 allFrames 调用
+            state.slow = true;
+            children = await collectFramesByBroadcast(tabId, BROADCAST_WAIT_MS);
+        }
+    }
+    if (children.length) state.childIds = children.map((f) => f.frameId);
+
+    const frames = [top];
+    for (const child of children) {
+        if (child.frameId !== 0) frames.push(child);
+    }
     return frames;
 }
 
@@ -559,11 +718,13 @@ async function resolveFrameId(tabId, action, params, frames) {
     const need = selector.index ? Number(selector.index) : 1;
     for (const f of frames) {
         try {
-            const data = await sendToTab(tabId, { op: 'dom.count', params: { selector: selector } }, 5000, f.frameId);
+            // 顶层给足时间；子 frame 探测超时收紧，避免一个卡死的 iframe 叠加等待
+            const probeTimeout = f.frameId === 0 ? 5000 : 2500;
+            const data = await sendToTab(tabId, { op: 'dom.count', params: { selector: selector } }, probeTimeout, f.frameId);
             if (data && Number(data.count) >= need) return f.frameId;
         } catch (e) {
             if (e && e.code === 'E_SELECTOR') throw e;
-            // 该 frame 不可访问：跳过
+            // 该 frame 不可访问或超时：跳过
         }
     }
     return 0;
@@ -655,7 +816,7 @@ async function waitAcrossFrames(tabId, params, frames, timeout) {
     while (true) {
         let hits;
         try {
-            hits = await probeWait(tabId, params);
+            hits = await probeWait(tabId, params, frames);
         } catch (e) {
             // 探测失败（页面跳转/受限）：退回顶层引擎等待
             const clean = Object.assign({}, params);
@@ -674,29 +835,42 @@ async function waitAcrossFrames(tabId, params, frames, timeout) {
     }
 }
 
-async function probeWait(tabId, params) {
+async function probeWait(tabId, params, frames) {
     const selector = params.selector || null;
     const text = params.text == null ? null : String(params.text);
-    const results = await chrome.scripting.executeScript({
-        target: { tabId: tabId, allFrames: true },
-        args: [selector, text],
-        func: async function (sel, needle) {
-            try {
-                if (sel) {
-                    if (!window.DOMateEngine) return false;
-                    const r = await window.DOMateEngine.run('dom.count', { selector: sel });
-                    return !!(r && r.count > 0);
-                }
-                const body = document.body || document.documentElement;
-                const raw = body ? (body.innerText != null ? body.innerText : body.textContent) : '';
-                const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-                return norm(raw).indexOf(norm(needle)) >= 0;
-            } catch (e) {
-                return false;
-            }
+    const targets = (frames && frames.length) ? frames : [{ frameId: 0 }];
+    const results = await Promise.all(targets.map(async (frame) => {
+        try {
+            const out = await withTimeout(
+                chrome.scripting.executeScript({
+                    target: { tabId: tabId, frameIds: [frame.frameId] },
+                    args: [selector, text],
+                    func: async function (sel, needle) {
+                        try {
+                            if (sel) {
+                                if (!window.DOMateEngine) return false;
+                                const r = await window.DOMateEngine.run('dom.count', { selector: sel });
+                                return !!(r && r.count > 0);
+                            }
+                            const body = document.body || document.documentElement;
+                            const raw = body ? (body.innerText != null ? body.innerText : body.textContent) : '';
+                            const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+                            return norm(raw).indexOf(norm(needle)) >= 0;
+                        } catch (e) {
+                            return false;
+                        }
+                    }
+                }),
+                PROBE_WAIT_FRAME_TIMEOUT_MS,
+                '等待探测 frame ' + frame.frameId + ' 超时'
+            );
+            const entry = (out || []).find((r) => r.frameId === frame.frameId) || (out || [])[0];
+            return { frameId: frame.frameId, hit: !!(entry && entry.result) };
+        } catch (e) {
+            return { frameId: frame.frameId, hit: false };
         }
-    });
-    return (results || []).map((r) => ({ frameId: r.frameId, hit: !!r.result }));
+    }));
+    return results;
 }
 
 async function runInPage(tabId, action, params) {
@@ -741,7 +915,9 @@ async function injectScript(tabId, params) {
     const frames = await ensureContent(tabId);
     const frameId = resolveFrameSpec(frames, frameParam(params));
 
-    const results = await chrome.scripting.executeScript({
+    const limitSec = Number(params.timeout) > 0 ? Number(params.timeout) : 20;
+    const execTimeout = Math.max(3000, limitSec * 1000);
+    const results = await withTimeout(chrome.scripting.executeScript({
         target: { tabId: tabId, frameIds: [frameId] },
         world: world,
         args: [source],
@@ -788,7 +964,7 @@ async function injectScript(tabId, params) {
                 return { ok: false, error: { code: 'E_SCRIPT', message: String((e && e.message) || e) } };
             }
         }
-    });
+    }), execTimeout, '页面脚本执行超时（' + execTimeout + 'ms，frame ' + frameId + ' 无响应）');
 
     const entry = (results || []).find((r) => r.frameId === frameId) || (results && results[0]);
     const result = entry && entry.result;
@@ -1034,10 +1210,27 @@ try {
         if (source && source.tabId != null) debuggerRefs.delete(source.tabId);
     });
 } catch (e) { /* 忽略 */ }
-chrome.tabs.onRemoved.addListener((tabId) => { debuggerRefs.delete(tabId); });
 
 // -------------------------------------------------------------------- 生命周期
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (msg && msg.type === 'domate-frame-probe') {
+        const collector = msg.req ? frameCollectors.get(msg.req) : null;
+        if (collector && sender && sender.tab && sender.tab.id === collector.tabId
+            && sender.frameId != null && sender.frameId !== 0
+            && !collector.frames.has(sender.frameId)) {
+            const info = msg.info || {};
+            collector.frames.set(sender.frameId, {
+                frameId: sender.frameId,
+                url: info.url || '',
+                title: info.title || '',
+                bridge: !!info.bridge,
+                engine: !!info.engine,
+                focus: !!info.focus,
+                active: !!info.active
+            });
+        }
+        return false;
+    }
     if (!msg || msg.type !== 'domate-control') return false;
     if (msg.action === 'reconnect') {
         disconnect();

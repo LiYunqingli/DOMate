@@ -4,9 +4,19 @@
 (function () {
     'use strict';
 
-    // 重复注入时只保留一份监听，避免同一命令被响应两次
-    if (window.__DOMATE_BRIDGE__) return;
-    window.__DOMATE_BRIDGE__ = true;
+    // 重复注入时只保留一份监听，避免同一命令被响应两次。
+    // 用 alive() 判断旧桥接是否仍属于有效的扩展上下文：扩展重载后旧内容脚本
+    // 已失效（chrome.runtime 不可用），但 window 上的标记还在，需要重新初始化。
+    function bridgeAlive() {
+        try {
+            return !!(chrome.runtime && chrome.runtime.id);
+        } catch (e) {
+            return false;
+        }
+    }
+    var existingBridge = window.__DOMATE_BRIDGE__;
+    if (existingBridge && typeof existingBridge.alive === 'function' && existingBridge.alive()) return;
+    window.__DOMATE_BRIDGE__ = { alive: bridgeAlive };
 
     var MAX_LOGS = 300;
     var MAX_EVENTS = 200;
@@ -148,6 +158,29 @@
                     events: window.__DOMATE_EVENTS.length
                 }
             });
+            return false;
+        }
+
+        // 后台广播探测：allFrames 注入被卡死的 frame 拖住时，由每个 frame 自己
+        // 用 runtime.sendMessage 回报，后台从 sender.frameId 拿到真实 frameId。
+        if (msg.op === '__who') {
+            try {
+                var activeEl = document.activeElement;
+                chrome.runtime.sendMessage({
+                    type: 'domate-frame-probe',
+                    req: msg.req,
+                    info: {
+                        url: location.href,
+                        title: document.title,
+                        bridge: true,
+                        engine: !!(window.DOMateEngine),
+                        focus: document.hasFocus(),
+                        active: !!(activeEl && activeEl !== document.body && activeEl !== document.documentElement)
+                    }
+                }, function () {
+                    void chrome.runtime.lastError;
+                });
+            } catch (e) { /* 扩展上下文失效时忽略 */ }
             return false;
         }
 
