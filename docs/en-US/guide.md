@@ -99,6 +99,66 @@ python main.py js "document.title" --frame top       # top frame
 
 `--frame` is a global option accepted by every command.
 
+### Memory and shortcuts
+
+Long-term memories are stored per site (domain; scheme, path and `www.` are normalized away):
+
+- `note`: site knowledge such as page layout, stable selectors and caveats.
+- `shortcut`: replayable DOMate command steps (one command per line, without `python main.py`), with `{{variable}}` placeholders.
+
+**Check memory before operating a site:**
+
+```
+python main.py mem recall https://example.com/orders   # URL / domain / keyword recall, bumps usage stats
+python main.py mem recall                              # no argument: uses the selected tab URL
+python main.py mem show <id>                           # full content and steps
+```
+
+`tab list` and `page` also hint how many memories exist for the current site; `mem recall` ranks by site match and keyword hits.
+
+**Create, update, delete:**
+
+```
+python main.py mem add --site example.com --title "Orders layout" \
+  --content "Order table is #orders; export button text=Export" --tags orders,selectors
+
+python main.py mem add --site example.com --title "Login flow" --steps @steps.txt
+# steps.txt, one command per line:
+#   type css=#user {{user}}
+#   type css=#pass {{pass}}
+#   click text=Sign in
+#   dom wait "css=.user-info"
+
+python main.py mem update <id> --content "New note"    # also --title/--site/--type/--tags/--steps
+python main.py mem update <id> --disable               # hidden from recall
+python main.py mem delete <id>
+python main.py mem list --all                          # includes disabled (hidden by default)
+```
+
+**Run a shortcut:**
+
+```
+python main.py mem run <id> --dry-run                         # expand steps without executing
+python main.py mem run <id> --var user=alice --var pass=xxx   # replaces {{user}} / {{pass}}
+python main.py mem run <id> --continue                        # keep going after a failed step
+```
+
+Steps execute in-process through the normal command handlers using the selected tab and outer global options
+(`--tab`, `--frame`, ...). It stops at the first failure by default; `--json` returns per-step `data` / `error` / duration.
+Control commands (`mem`, `service`, `stop`, `serve`, `config`) are blocked inside shortcuts.
+
+**Web manager:**
+
+```
+python main.py mem serve --open        # http://127.0.0.1:8900/ by default, local only
+```
+
+The page supports stats cards, keyword search, filters by site/type/tag, detail view, create, edit, enable/disable,
+delete and JSON export.
+
+**Do not store one-off actions.** Memories live in `~/.domate/memories.json` by default (override with
+`memory.file` in `config.json`); use `mem export` / `mem import` to back up or migrate.
+
 ## 4. Workflows
 
 Read an unfamiliar page:
@@ -152,6 +212,7 @@ read      dom tree|outline|html|text|find|attr|count|info|wait|frames
 interact  click type key hover scroll select check uncheck focus fill
 script    js / eval
 page      page goto back forward reload shot console events
+memory    mem recall|list|show|add|update|delete|run|serve|export|import|path
 logs      log serve|stats|tail|path|clear
 ```
 
@@ -205,6 +266,9 @@ server.log_json      structured log path, logs/domate.jsonl
 server.log_max_mb    rotate after this size
 dashboard.port       dashboard port, 8899 by default
 dashboard.window     events kept in memory
+memory.file          memory file path, ~/.domate/memories.json by default
+memory.web_host      memory web manager listen address, 127.0.0.1 by default
+memory.web_port      memory web manager port, 8900 by default
 command.timeout      default timeout in seconds
 command.retry        retries on timeout (set 0 for mutating commands)
 tab.status_title     toggle the title prefix
@@ -228,6 +292,9 @@ E_PORT        port in use — serve --port 8790.
 E_ELEMENT     element missing or invisible — check with dom find, or use --force.
 E_TIMEOUT     page stuck — raise --timeout or run tab stop.
 E_PERM        restricted page (chrome://) — cannot be scripted.
+E_MEMORY      invalid memory file/fields or shortcut steps — read the message; `mem path` locates the file.
+E_MEMORY_NOT_FOUND  no memory for that ID/title — use `mem list --all`.
+E_MEMORY_EXISTS     same title already exists on this site — use `mem update <id>`.
 
 ## 9. Limitations
 
@@ -236,3 +303,4 @@ E_PERM        restricted page (chrome://) — cannot be scripted.
 - No network interception.
 - Use one browser instance at a time.
 - Sandboxed iframes without `allow-same-origin` may reject injection; fenced frames are unsupported. If a frame is not listed by `dom frames`, it cannot be controlled.
+- Hung or unresponsive iframes are skipped automatically: frame probing and script injection are bounded by timeouts, so a stuck iframe never blocks top-frame commands; reload the page if needed.

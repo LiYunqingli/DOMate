@@ -6,12 +6,25 @@ from . import shared
 
 
 # ---------------------------------------------------------------- list / use
+def _memory_counts(ctx):
+    """当前记忆按站点计数；记忆文件异常不能影响 tab list 主流程。"""
+    try:
+        from ..memory import MemoryStore, memory_path
+        return MemoryStore(memory_path(ctx.config)).counts_by_site()
+    except Exception:
+        return {}
+
+
 def cmd_tab_list(ctx):
     """列出所有标签页；--json 时直接给结构化数组，便于 AI 解析。"""
     data = ctx.call("tab.list", {}, timeout=ctx.timeout(2))
     tabs = data.get("tabs", [])
     selected = data.get("selected")
-    if ctx.emit({"tabs": tabs, "count": len(tabs), "selected": selected}):
+    mem_counts = _memory_counts(ctx)
+    payload = {"tabs": tabs, "count": len(tabs), "selected": selected}
+    if mem_counts:
+        payload["memories"] = mem_counts
+    if ctx.emit(payload):
         return 0
 
     if not tabs:
@@ -42,6 +55,14 @@ def cmd_tab_list(ctx):
     )
     ctx.out.write("")
     ctx.out.info(ctx.text("msg.tab_total", count=len(tabs)))
+    if mem_counts:
+        from ..memory import counts_for_url
+        shown = set()
+        for tab in tabs:
+            for site, n in counts_for_url(mem_counts, tab.get("url") or "").items():
+                if site not in shown:
+                    shown.add(site)
+                    ctx.out.info(ctx.text("msg.memory_tab_hint", site=site, count=n))
     return 0
 
 

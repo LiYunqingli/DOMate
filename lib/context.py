@@ -29,6 +29,12 @@ class Ctx(object):
     def json_mode(self):
         return bool(self.opt("json", False))
 
+    def spawn(self, args, out=None):
+        """派生一个共享配置/通讯/状态的子上下文（快捷操作逐步执行时用）。"""
+        child = Ctx(self.config, self.i18n, out or self.out, args, self.rpc, self.state)
+        child.parsers = getattr(self, "parsers", None)
+        return child
+
     def timeout(self, extra=0.0):
         base = float(self.opt("timeout", 0) or self.config.get("command.timeout", 30))
         return base + extra

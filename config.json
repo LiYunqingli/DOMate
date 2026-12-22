@@ -45,5 +45,10 @@
     },
     "screenshot": {
         "dir": "screenshots"
+    },
+    "memory": {
+        "file": "~/.domate/memories.json",
+        "web_host": "127.0.0.1",
+        "web_port": 8900
     }
 }

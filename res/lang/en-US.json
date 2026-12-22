@@ -50,9 +50,15 @@
             "config": "Check that config.json is valid JSON, or run domate config reset",
             "port": "Use another port: domate serve --port 8790",
             "debug": "Set DOMATE_DEBUG=1 to see the full traceback",
-            "selector": "Run domate dom outline to list clickable elements and their indexes"
+            "selector": "Run domate dom outline to list clickable elements and their indexes",
+            "mem": "Run domate help mem to see memory command usage",
+            "memories": "Run domate mem list to see existing memories",
+            "memory": "Run domate mem list --all to see all memories"
         },
-        "E_FRAME": "Frame not found: {message}"
+        "E_FRAME": "Frame not found: {message}",
+        "E_MEMORY": "Memory operation failed: {message}",
+        "E_MEMORY_NOT_FOUND": "Memory not found: {ref}",
+        "E_MEMORY_EXISTS": "A memory with this title already exists on this site: {title} ({id})"
     },
     "field": {
         "server": "Server",
@@ -100,7 +106,17 @@
         "events": "Events",
         "fail": "Failures",
         "latency": "Latency",
-        "category": "Category"
+        "category": "Category",
+        "site": "Site",
+        "mem_type": "Type",
+        "tags": "Tags",
+        "uses": "Uses",
+        "updated": "Updated",
+        "created": "Created",
+        "last_used": "Last used",
+        "steps": "Steps",
+        "content": "Content",
+        "memories": "Memories"
     },
     "flag": {
         "active": "active",
@@ -225,7 +241,30 @@
         "log_clear_confirm": "Re-run with -y to proceed: python main.py log clear -y",
         "log_archived": "Archived: {path}",
         "frames_empty": "No frames found",
-        "frames_hint": "{count} frame(s); use --frame <frameId|URL fragment> to target one"
+        "frames_hint": "{count} frame(s); use --frame <frameId|URL fragment> to target one",
+        "memory_none": "No matching memories: {query}",
+        "memory_empty": "No memories yet. Create one with domate mem add",
+        "memory_filter_none": "No memories match the filter",
+        "memory_recall_title": "Matching memories ({count}, query: {query})",
+        "memory_recall_hint": "Show details: domate mem show <id>    Run shortcut: domate mem run <id>",
+        "memory_created": "Memory created: {id}  {site} / {title}",
+        "memory_updated": "Memory updated: {id}  {title}",
+        "memory_deleted": "Memory deleted: {id}  {site} / {title}",
+        "memory_list_hint": "{count} memories, file: {path}",
+        "memory_show_hint_run": "This is a shortcut. Run: python main.py mem run {id}",
+        "memory_run_title": "Running shortcut {id}: {title}",
+        "memory_run_dry_title": "Dry run {id} (not executed): {title}",
+        "memory_run_failed": "Step {index} failed: {cmd} -> {error}",
+        "memory_run_summary": "Shortcut finished: {passed}/{total} steps in {ms}ms",
+        "memory_run_summary_fail": "Shortcut failed: {passed}/{total} steps passed in {ms}ms",
+        "memory_exported": "Exported {count} memories to {path}",
+        "memory_imported": "Import finished: {created} added, {skipped} skipped",
+        "memory_path_title": "Memory storage",
+        "memory_open_hint": "Open the web manager with domate mem serve --open",
+        "memory_tab_hint": "Site {site} has {count} memories; check first with python main.py mem recall {site}",
+        "memory_page_hint": "This site has {count} memories; view with python main.py mem recall {site}",
+        "memory_enabled": "enabled",
+        "memory_disabled": "disabled"
     },
     "help": {
         "title": "{name} {version} · drive the browser from your terminal",
@@ -237,7 +276,8 @@
             "Run domate dom outline to get indexes, then domate click 3",
             "Inspect structure with domate dom tree --depth 4, read text with domate dom text \"css=.price\"",
             "Evaluate with domate js \"document.title\", inject long scripts with domate js @script.js",
-            "Add --json to any command for machine-readable output"
+            "Add --json to any command for machine-readable output",
+            "Before working on a site, run domate mem recall <url|domain>; save stable flows with domate mem add as shortcuts"
         ],
         "more": "Full guide: domate help --guide   Per-command help: domate help <command>",
         "options": "Options",
@@ -251,7 +291,8 @@
             "script": "Scripts",
             "page": "Page & capture",
             "service": "Background service",
-            "log": "Logs"
+            "log": "Logs",
+            "mem": "Memory"
         },
         "quick": [
             "domate tab list",
@@ -1012,6 +1053,217 @@
             ],
             "related": [
                 "log path"
+            ]
+        },
+        "mem": {
+            "brief": "Memory: site notes and shortcuts",
+            "desc": "Manage long-term memories grouped by website: note stores site knowledge (page structure, selectors, caveats); shortcut stores replayable command steps. Check mem recall before operating a site; one-off actions should not be stored.",
+            "examples": [
+                "mem recall https://example.com",
+                "mem list --site example.com",
+                "mem show m1a2b3c4",
+                "mem add --site example.com --title \"Login flow\" --type shortcut --steps @steps.txt",
+                "mem serve --open"
+            ],
+            "related": [
+                "tab list",
+                "page"
+            ]
+        },
+        "mem_recall": {
+            "brief": "Recall memories by site/keyword",
+            "desc": "Check first before driving the browser: pass a URL, domain or keyword; enabled memories are ranked by site match and keyword hits, and usage counters are updated. Without query it uses the selected tab URL.",
+            "arg": {
+                "query": "URL, domain or keyword; defaults to the selected tab URL"
+            },
+            "opt": {
+                "limit": "Maximum results (default 10)"
+            },
+            "examples": [
+                "mem recall https://example.com/order",
+                "mem recall example.com",
+                "mem recall login --json"
+            ],
+            "related": [
+                "mem show",
+                "mem run",
+                "mem list"
+            ]
+        },
+        "mem_list": {
+            "brief": "List memories",
+            "desc": "List memories with site, type, tag and keyword filters. Disabled entries are hidden by default.",
+            "opt": {
+                "site": "Filter by site (URL or domain, includes subdomains)",
+                "type": "Filter by type: note / shortcut",
+                "tag": "Filter by tag",
+                "q": "Filter by keyword",
+                "all": "Include disabled memories"
+            },
+            "examples": [
+                "mem list",
+                "mem list --site example.com --type shortcut",
+                "mem list --tag login --all --json"
+            ],
+            "related": [
+                "mem recall",
+                "mem show"
+            ]
+        },
+        "mem_show": {
+            "brief": "Show one memory",
+            "desc": "Resolve a memory by ID (prefix allowed) or title and print its full content, steps and usage stats.",
+            "arg": {
+                "ref": "Memory ID (or prefix) or title"
+            },
+            "examples": [
+                "mem show m1a2b3c4",
+                "mem show \"Login flow\" --json"
+            ],
+            "related": [
+                "mem recall",
+                "mem run",
+                "mem update"
+            ]
+        },
+        "mem_add": {
+            "brief": "Create a memory (site note / shortcut)",
+            "desc": "Create a memory for a website. Do not store one-off actions; only keep stable reusable knowledge or flows. note needs content or tags; shortcut needs steps.",
+            "opt": {
+                "site": "Site (URL or domain); defaults to the selected tab site",
+                "title": "Title (must be unique per site)",
+                "type": "note for site knowledge / shortcut for actions; auto-detected as shortcut when --steps is given",
+                "content": "Body text; @file is supported",
+                "tags": "Comma-separated tags",
+                "steps": "Shortcut steps: multi-line text, JSON array or @file; one DOMate command per line (without python main.py); variables use {{name}}"
+            },
+            "examples": [
+                "mem add --site example.com --title \"Orders layout\" --content \"Order table is #orders; export button text=Export\" --tags orders,selectors",
+                "mem add --site example.com --title \"Login flow\" --steps @login.txt",
+                "mem add --site example.com --title \"Search\" --tags search --steps '[\"type css=#q {{kw}}\", \"key Enter\"]'"
+            ],
+            "related": [
+                "mem update",
+                "mem run",
+                "mem recall"
+            ]
+        },
+        "mem_update": {
+            "brief": "Update or toggle a memory",
+            "desc": "Update site, title, type, content, tags, steps or enabled state by ID or title. Pass only fields to change.",
+            "arg": {
+                "ref": "Memory ID (or prefix) or title"
+            },
+            "opt": {
+                "site": "Change site",
+                "title": "Change title",
+                "type": "Change type: note / shortcut",
+                "content": "Change content; @file is supported",
+                "tags": "Change tags (comma-separated; empty string clears)",
+                "steps": "Change steps (multi-line text, JSON array or @file)",
+                "enable": "Enable this memory",
+                "disable": "Disable this memory (hidden from recall)"
+            },
+            "examples": [
+                "mem update m1a2b3c4 --content \"New notes\"",
+                "mem update m1a2b3c4 --disable",
+                "mem update m1a2b3c4 --steps @new-steps.txt"
+            ],
+            "related": [
+                "mem show",
+                "mem delete"
+            ]
+        },
+        "mem_delete": {
+            "brief": "Delete a memory",
+            "desc": "Delete one memory by ID or title. Immediate and irreversible (back up with mem export first if needed).",
+            "arg": {
+                "ref": "Memory ID (or prefix) or title"
+            },
+            "examples": [
+                "mem delete m1a2b3c4"
+            ],
+            "related": [
+                "mem export",
+                "mem list"
+            ]
+        },
+        "mem_run": {
+            "brief": "Run a shortcut",
+            "desc": "Execute shortcut steps in order inside the current process, reusing the current tab and global options. Stops at the first failure by default; --json returns per-step results.",
+            "arg": {
+                "ref": "Shortcut ID (or prefix) or title"
+            },
+            "opt": {
+                "var": "Variable substitution KEY=VALUE, repeatable; replaces {{KEY}} in steps",
+                "dry_run": "Expand and print steps without executing",
+                "continue": "Continue remaining steps after a failure"
+            },
+            "examples": [
+                "mem run m1a2b3c4",
+                "mem run \"Login flow\" --var user=alice --var pass=secret",
+                "mem run m1a2b3c4 --dry-run --json"
+            ],
+            "related": [
+                "mem show",
+                "mem add"
+            ]
+        },
+        "mem_serve": {
+            "brief": "Start the memory web manager",
+            "desc": "Start a local web page to filter by site/type/tag, search, view, create, edit and delete memories. Listens on 127.0.0.1 only; port defaults to config.memory.web_port (8900), overridable with --port.",
+            "opt": {
+                "host": "Listen address (default 127.0.0.1)",
+                "open": "Open the browser after starting"
+            },
+            "examples": [
+                "mem serve --open",
+                "mem serve --port 8902"
+            ],
+            "related": [
+                "mem list",
+                "mem add"
+            ]
+        },
+        "mem_export": {
+            "brief": "Export memories as JSON",
+            "desc": "Export all memories (including disabled). Prints to stdout without a path, or writes to the file path when given.",
+            "arg": {
+                "path": "Output file; omit to print to stdout"
+            },
+            "examples": [
+                "mem export backup.json",
+                "mem export > memories.json"
+            ],
+            "related": [
+                "mem import"
+            ]
+        },
+        "mem_import": {
+            "brief": "Import memories JSON",
+            "desc": "Import from a file produced by mem export. Merges by site+title dedupe by default; --replace clears existing memories first.",
+            "arg": {
+                "path": "Import file path"
+            },
+            "opt": {
+                "replace": "Clear existing memories before importing"
+            },
+            "examples": [
+                "mem import backup.json",
+                "mem import backup.json --replace"
+            ],
+            "related": [
+                "mem export"
+            ]
+        },
+        "mem_path": {
+            "brief": "Show memory file location and summary",
+            "desc": "Print the absolute memory file path, existence, count and last update time.",
+            "examples": [
+                "mem path"
+            ],
+            "related": [
+                "mem serve"
             ]
         }
     }

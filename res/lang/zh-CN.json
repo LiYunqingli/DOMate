@@ -50,9 +50,15 @@
             "config": "检查 config.json 是否为合法 JSON，或执行 domate config reset",
             "port": "改用其它端口：domate serve --port 8790",
             "debug": "设置环境变量 DOMATE_DEBUG=1 可查看完整堆栈",
-            "selector": "用 domate dom outline 查看可点击元素及其索引"
+            "selector": "用 domate dom outline 查看可点击元素及其索引",
+            "mem": "执行 domate help mem 查看记忆命令用法",
+            "memories": "用 domate mem list 查看已有记忆",
+            "memory": "用 domate mem list --all 查看全部记忆"
         },
-        "E_FRAME": "找不到指定的 frame：{message}"
+        "E_FRAME": "找不到指定的 frame：{message}",
+        "E_MEMORY": "记忆操作失败：{message}",
+        "E_MEMORY_NOT_FOUND": "找不到记忆：{ref}",
+        "E_MEMORY_EXISTS": "该网站已存在同名记忆：{title}（{id}）"
     },
     "field": {
         "server": "服务",
@@ -100,7 +106,17 @@
         "events": "事件数",
         "fail": "失败",
         "latency": "耗时",
-        "category": "分类"
+        "category": "分类",
+        "site": "网站",
+        "mem_type": "类型",
+        "tags": "标签",
+        "uses": "使用次数",
+        "updated": "更新时间",
+        "created": "创建时间",
+        "last_used": "最近使用",
+        "steps": "步骤",
+        "content": "内容",
+        "memories": "记忆数"
     },
     "flag": {
         "active": "活动",
@@ -225,7 +241,30 @@
         "log_clear_confirm": "确认无误后加 -y 执行：python main.py log clear -y",
         "log_archived": "已归档：{path}",
         "frames_empty": "没有发现任何 frame",
-        "frames_hint": "共 {count} 个 frame，可用 --frame <frameId|URL片段> 指定"
+        "frames_hint": "共 {count} 个 frame，可用 --frame <frameId|URL片段> 指定",
+        "memory_none": "没有匹配的记忆：{query}",
+        "memory_empty": "还没有任何记忆，用 domate mem add 创建",
+        "memory_filter_none": "没有符合筛选条件的记忆",
+        "memory_recall_title": "相关记忆（{count} 条，查询：{query}）",
+        "memory_recall_hint": "查看详情：domate mem show <id>    运行快捷操作：domate mem run <id>",
+        "memory_created": "已创建记忆 {id}：{site} / {title}",
+        "memory_updated": "已更新记忆 {id}：{title}",
+        "memory_deleted": "已删除记忆 {id}：{site} / {title}",
+        "memory_list_hint": "共 {count} 条记忆，文件：{path}",
+        "memory_show_hint_run": "这是快捷操作，执行：python main.py mem run {id}",
+        "memory_run_title": "运行快捷操作 {id}：{title}",
+        "memory_run_dry_title": "演练快捷操作 {id}（不执行）：{title}",
+        "memory_run_failed": "第 {index} 步失败：{cmd} → {error}",
+        "memory_run_summary": "快捷操作完成：{passed}/{total} 步，耗时 {ms}ms",
+        "memory_run_summary_fail": "快捷操作失败：通过 {passed}/{total} 步，耗时 {ms}ms",
+        "memory_exported": "已导出 {count} 条记忆到 {path}",
+        "memory_imported": "导入完成：新增 {created} 条，跳过 {skipped} 条",
+        "memory_path_title": "记忆存储",
+        "memory_open_hint": "用 domate mem serve --open 打开可视化管理页面",
+        "memory_tab_hint": "站点 {site} 有 {count} 条记忆，操作前可先 python main.py mem recall {site}",
+        "memory_page_hint": "当前站点有 {count} 条记忆，用 python main.py mem recall {site} 查看",
+        "memory_enabled": "已启用",
+        "memory_disabled": "已禁用"
     },
     "help": {
         "title": "{name} {version} · 终端控制浏览器",
@@ -237,7 +276,8 @@
             "domate dom outline 拿到可交互元素索引，然后 domate click 3 直接点",
             "domate dom tree --depth 4 看结构，domate dom text \"css=.price\" 取文本",
             "domate js \"document.title\" 求值，domate js @script.js 注入长脚本",
-            "所有命令加 --json 输出结构化结果，方便程序/AI 解析"
+            "所有命令加 --json 输出结构化结果，方便程序/AI 解析",
+            "操作网站前先 domate mem recall <url|域名> 查站点记忆；稳定流程再用 domate mem add 存为快捷操作"
         ],
         "more": "详细文档：domate help --guide   单命令帮助：domate help <命令>",
         "options": "选项",
@@ -251,7 +291,8 @@
             "script": "脚本",
             "page": "页面与截图",
             "service": "后台服务",
-            "log": "日志"
+            "log": "日志",
+            "mem": "记忆"
         },
         "quick": [
             "domate tab list",
@@ -1012,6 +1053,217 @@
             ],
             "related": [
                 "log path"
+            ]
+        },
+        "mem": {
+            "brief": "记忆：站点知识与快捷操作",
+            "desc": "管理按网站归属的长期记忆：note 是站点知识（页面结构、选择器、注意事项），shortcut 是可回放的命令步骤。操作某网站前先 mem recall 查历史记忆；一次性操作不需要创建记忆。",
+            "examples": [
+                "mem recall https://example.com",
+                "mem list --site example.com",
+                "mem show m1a2b3c4",
+                "mem add --site example.com --title \"登录流程\" --type shortcut --steps @steps.txt",
+                "mem serve --open"
+            ],
+            "related": [
+                "tab list",
+                "page"
+            ]
+        },
+        "mem_recall": {
+            "brief": "按站点/关键词召回历史记忆",
+            "desc": "调用浏览器工具前先查：传入 URL、域名或关键词，按站点匹配度与关键词命中排序返回启用中的记忆，并累计使用次数。省略 query 时用当前选中标签页的地址。",
+            "arg": {
+                "query": "URL、域名或关键词；省略时取当前选中标签页地址"
+            },
+            "opt": {
+                "limit": "最多返回条数（默认 10）"
+            },
+            "examples": [
+                "mem recall https://example.com/order",
+                "mem recall example.com",
+                "mem recall 登录 --json"
+            ],
+            "related": [
+                "mem show",
+                "mem run",
+                "mem list"
+            ]
+        },
+        "mem_list": {
+            "brief": "列出记忆",
+            "desc": "列出所有记忆，可按站点、类型、标签、关键词筛选；默认隐藏已禁用项。",
+            "opt": {
+                "site": "按站点筛选（URL 或域名，含子域）",
+                "type": "按类型筛选：note / shortcut",
+                "tag": "按标签筛选",
+                "q": "按关键词筛选",
+                "all": "包含已禁用的记忆"
+            },
+            "examples": [
+                "mem list",
+                "mem list --site example.com --type shortcut",
+                "mem list --tag 登录 --all --json"
+            ],
+            "related": [
+                "mem recall",
+                "mem show"
+            ]
+        },
+        "mem_show": {
+            "brief": "查看单条记忆详情",
+            "desc": "按 ID（可写前缀）或标题定位一条记忆，输出完整内容、步骤和使用统计。",
+            "arg": {
+                "ref": "记忆 ID（或前缀）或标题"
+            },
+            "examples": [
+                "mem show m1a2b3c4",
+                "mem show 登录流程 --json"
+            ],
+            "related": [
+                "mem recall",
+                "mem run",
+                "mem update"
+            ]
+        },
+        "mem_add": {
+            "brief": "创建记忆（站点知识 / 快捷操作）",
+            "desc": "为某个网站创建记忆。一次性操作不要建记忆，只保存稳定可复用的知识或流程。note 需要正文或标签；shortcut 需要步骤。",
+            "opt": {
+                "site": "所属网站（URL 或域名）；省略时取当前选中标签页站点",
+                "title": "记忆标题（同一网站不能重名）",
+                "type": "note 站点知识 / shortcut 快捷操作；不指定时有 --steps 自动判定为 shortcut",
+                "content": "正文内容，支持 @文件",
+                "tags": "标签，逗号分隔",
+                "steps": "快捷操作步骤：多行文本、JSON 数组或 @文件；每行一条 DOMate 命令（不含 python main.py），变量写 {{name}}"
+            },
+            "examples": [
+                "mem add --site example.com --title \"订单页结构\" --content \"订单表格在 #orders，导出按钮 text=导出\" --tags 订单,选择器",
+                "mem add --site example.com --title \"登录流程\" --steps @login.txt",
+                "mem add --site example.com --title \"搜索\" --tags 搜索 --steps '[\"type css=#q {{kw}}\", \"key Enter\"]'"
+            ],
+            "related": [
+                "mem update",
+                "mem run",
+                "mem recall"
+            ]
+        },
+        "mem_update": {
+            "brief": "修改或启停记忆",
+            "desc": "按 ID 或标题修改记忆的站点、标题、类型、内容、标签、步骤，或启用/禁用。只传需要修改的字段。",
+            "arg": {
+                "ref": "记忆 ID（或前缀）或标题"
+            },
+            "opt": {
+                "site": "修改所属网站",
+                "title": "修改标题",
+                "type": "修改类型：note / shortcut",
+                "content": "修改正文，支持 @文件",
+                "tags": "修改标签（逗号分隔；传空串清空）",
+                "steps": "修改步骤（多行文本、JSON 数组或 @文件）",
+                "enable": "启用这条记忆",
+                "disable": "禁用这条记忆（recall 不再返回）"
+            },
+            "examples": [
+                "mem update m1a2b3c4 --content \"新说明\"",
+                "mem update m1a2b3c4 --disable",
+                "mem update m1a2b3c4 --steps @new-steps.txt"
+            ],
+            "related": [
+                "mem show",
+                "mem delete"
+            ]
+        },
+        "mem_delete": {
+            "brief": "删除记忆",
+            "desc": "按 ID 或标题删除一条记忆，立即生效且不可恢复（可用 mem export 先备份）。",
+            "arg": {
+                "ref": "记忆 ID（或前缀）或标题"
+            },
+            "examples": [
+                "mem delete m1a2b3c4"
+            ],
+            "related": [
+                "mem export",
+                "mem list"
+            ]
+        },
+        "mem_run": {
+            "brief": "执行快捷操作",
+            "desc": "按顺序在当前进程内执行 shortcut 的步骤，沿用当前标签页与全局参数；默认遇错即停，--json 返回每步结果。",
+            "arg": {
+                "ref": "快捷操作 ID（或前缀）或标题"
+            },
+            "opt": {
+                "var": "变量替换 KEY=VALUE，可重复；替换步骤里的 {{KEY}}",
+                "dry_run": "只展开并打印步骤，不实际执行",
+                "continue": "某步失败后继续执行后续步骤"
+            },
+            "examples": [
+                "mem run m1a2b3c4",
+                "mem run 登录流程 --var user=alice --var pass=secret",
+                "mem run m1a2b3c4 --dry-run --json"
+            ],
+            "related": [
+                "mem show",
+                "mem add"
+            ]
+        },
+        "mem_serve": {
+            "brief": "启动记忆可视化管理网页",
+            "desc": "启动本地网页管理记忆：按站点/类型/标签筛选、搜索、查看详情、新建、编辑、删除。默认只监听 127.0.0.1，端口取 config.memory.web_port（默认 8900），可用 --port 覆盖。",
+            "opt": {
+                "host": "监听地址（默认 127.0.0.1）",
+                "open": "启动后自动打开浏览器"
+            },
+            "examples": [
+                "mem serve --open",
+                "mem serve --port 8902"
+            ],
+            "related": [
+                "mem list",
+                "mem add"
+            ]
+        },
+        "mem_export": {
+            "brief": "导出记忆为 JSON",
+            "desc": "导出全部记忆（含已禁用）。不传路径时输出到标准输出，便于管道；传路径时写入文件。",
+            "arg": {
+                "path": "导出文件路径；省略时打印到标准输出"
+            },
+            "examples": [
+                "mem export backup.json",
+                "mem export > memories.json"
+            ],
+            "related": [
+                "mem import"
+            ]
+        },
+        "mem_import": {
+            "brief": "导入记忆 JSON",
+            "desc": "从 mem export 导出的 JSON 文件导入。默认按站点+标题去重合并，--replace 先清空现有记忆再导入。",
+            "arg": {
+                "path": "导入文件路径"
+            },
+            "opt": {
+                "replace": "清空现有记忆后再导入"
+            },
+            "examples": [
+                "mem import backup.json",
+                "mem import backup.json --replace"
+            ],
+            "related": [
+                "mem export"
+            ]
+        },
+        "mem_path": {
+            "brief": "查看记忆文件位置与概况",
+            "desc": "输出记忆文件绝对路径、是否存在、条数与更新时间。",
+            "examples": [
+                "mem path"
+            ],
+            "related": [
+                "mem serve"
             ]
         }
     }

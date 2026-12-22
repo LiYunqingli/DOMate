@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DOMate 记忆库</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo">◈</span>
+    <div class="titles">
+      <h1>DOMate 记忆库</h1>
+      <p class="sub" id="subtitle">正在加载…</p>
+    </div>
+  </div>
+  <div class="top-right">
+    <a class="btn ghost" href="/api/export" title="下载全部记忆 JSON">导出 JSON</a>
+    <button class="btn ghost" id="refreshBtn" title="重新读取记忆文件">刷新</button>
+    <button class="btn primary" id="newBtn" title="新建一条站点记忆或快捷操作">＋ 新建记忆</button>
+  </div>
+</header>
+
+<section class="stats" id="stats"></section>
+
+<section class="toolbar">
+  <div class="search">
+    <span class="search-ico">⌕</span>
+    <input id="q" type="search" placeholder="搜索站点 / 标题 / 标签 / 内容 / 步骤…" autocomplete="off">
+  </div>
+  <select id="siteFilter" title="按站点筛选"><option value="">全部站点</option></select>
+  <div class="seg" id="typeSeg">
+    <button data-type="" class="on">全部</button>
+    <button data-type="note">站点知识</button>
+    <button data-type="shortcut">快捷操作</button>
+  </div>
+  <select id="tagFilter" title="按标签筛选"><option value="">全部标签</option></select>
+  <label class="check" title="包含已禁用的记忆">
+    <input type="checkbox" id="allChk"> 含已禁用
+  </label>
+  <span class="spacer"></span>
+  <span class="muted" id="listCount"></span>
+</section>
+
+<main class="layout">
+  <section class="panel list-panel">
+    <div class="cards" id="list"></div>
+    <div class="empty" id="listEmpty" hidden>
+      <div class="empty-ico">◇</div>
+      <p id="listEmptyText">还没有记忆</p>
+      <button class="btn primary" id="emptyNewBtn">创建第一条记忆</button>
+    </div>
+  </section>
+
+  <section class="panel detail-panel" id="detailPanel">
+    <div class="empty tall" id="detailEmpty">
+      <div class="empty-ico">◈</div>
+      <p>从左侧选择一条记忆查看详情</p>
+      <p class="muted small">操作网站前先执行 <code>python main.py mem recall &lt;url&gt;</code>；<br>一次性操作不要存成记忆。</p>
+    </div>
+
+    <article id="detailView" hidden>
+      <header class="detail-head">
+        <div class="detail-title-row">
+          <span id="dType" class="pill"></span>
+          <h2 id="dTitle"></h2>
+          <span id="dDisabled" class="pill warn" hidden>已禁用</span>
+        </div>
+        <div class="detail-actions">
+          <button class="btn" id="toggleBtn">禁用</button>
+          <button class="btn" id="editBtn">编辑</button>
+          <button class="btn danger" id="deleteBtn">删除</button>
+        </div>
+      </header>
+
+      <div class="meta-grid">
+        <div><span class="meta-k">站点</span><span class="meta-v" id="dSite"></span></div>
+        <div><span class="meta-k">ID</span><span class="meta-v mono" id="dId"></span></div>
+        <div><span class="meta-k">标签</span><span class="meta-v tags" id="dTags"></span></div>
+        <div><span class="meta-k">使用次数</span><span class="meta-v" id="dUses"></span></div>
+        <div><span class="meta-k">最近使用</span><span class="meta-v" id="dLastUsed"></span></div>
+        <div><span class="meta-k">更新时间</span><span class="meta-v" id="dUpdated"></span></div>
+      </div>
+
+      <section class="block" id="dContentBlock">
+        <h3>内容</h3>
+        <pre class="content-pre" id="dContent"></pre>
+      </section>
+
+      <section class="block" id="dStepsBlock">
+        <h3>步骤 <span class="muted small" id="dStepCount"></span></h3>
+        <ol class="steps" id="dSteps"></ol>
+        <p class="muted small">每行一条 DOMate 命令；<code>{{name}}</code> 可用 <code>--var name=值</code> 替换。</p>
+      </section>
+
+      <section class="block cli-block">
+        <h3>命令行</h3>
+        <div class="cli-row"><code id="dCmd"></code><button class="btn small" id="copyCmdBtn">复制</button></div>
+        <div class="cli-row" id="dRunRow" hidden><code id="dRunCmd"></code><button class="btn small" id="copyRunBtn">复制</button></div>
+      </section>
+    </article>
+
+    <form id="editForm" hidden autocomplete="off">
+      <header class="detail-head">
+        <div class="detail-title-row">
+          <h2 id="formTitle">新建记忆</h2>
+        </div>
+        <div class="detail-actions">
+          <button type="button" class="btn" id="cancelBtn">取消</button>
+          <button type="submit" class="btn primary" id="saveBtn">保存</button>
+        </div>
+      </header>
+
+      <div class="form-grid">
+        <label class="field">
+          <span>站点 <b>*</b></span>
+          <input id="fSite" type="text" placeholder="example.com 或 https://example.com/page" required>
+          <small class="muted">自动归一化为域名（小写、去 www.）；快捷操作时同一站点不能重名。</small>
+        </label>
+        <label class="field">
+          <span>标题 <b>*</b></span>
+          <input id="fTitle" type="text" placeholder="例如：登录流程 / 订单页结构" required maxlength="160">
+        </label>
+        <label class="field">
+          <span>类型</span>
+          <select id="fType">
+            <option value="note">site note · 站点知识</option>
+            <option value="shortcut">shortcut · 快捷操作</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>标签</span>
+          <input id="fTags" type="text" placeholder="逗号分隔，例如：登录,选择器">
+        </label>
+        <label class="field checkbox-field">
+          <input id="fEnabled" type="checkbox" checked>
+          <span>启用（禁用后 recall 不会返回）</span>
+        </label>
+      </div>
+
+      <label class="field full">
+        <span>内容 / 说明</span>
+        <textarea id="fContent" rows="5" placeholder="页面结构、稳定选择器、注意事项…（快捷键 Ctrl+S 保存）"></textarea>
+      </label>
+
+      <label class="field full steps-field" id="fStepsField">
+        <span>操作步骤 <b>*</b>（类型为快捷操作时必填）</span>
+        <textarea id="fSteps" rows="8" spellcheck="false" placeholder="每行一条 DOMate 命令（不含 python main.py），例如：&#10;goto https://example.com/login&#10;type css=#user {{user}}&#10;type css=#pass {{pass}}&#10;click text=登录&#10;dom wait --text 登录成功"></textarea>
+        <small class="muted">支持变量 <code>{{user}}</code>，运行时通过 <code>python main.py mem run &lt;id&gt; --var user=alice</code> 传入；步骤会按当前选中的标签页执行。</small>
+      </label>
+
+      <div class="form-error" id="formError" hidden></div>
+    </form>
+  </section>
+</main>
+
+<div class="toast" id="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

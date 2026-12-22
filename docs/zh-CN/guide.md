@@ -150,6 +150,65 @@ python main.py js "document.title" --frame top     # 顶层
 
 所有命令都接受全局参数 `--frame`；不传时按上面的规则自动定位。
 
+### 5. 记忆与快捷操作
+
+按网站（域名，自动忽略协议、路径和 www.）保存长期记忆，跨会话复用：
+
+- `note`：站点知识，例如页面结构、稳定选择器、容易踩的坑。
+- `shortcut`：快捷操作，一组可回放的 DOMate 命令（每行一条，不含 `python main.py`），支持 `{{变量}}`。
+
+**操作某网站前先查是否有记忆：**
+
+```
+python main.py mem recall https://example.com/orders   # 按 URL / 域名 / 关键词召回，累计使用次数
+python main.py mem recall                              # 省略参数时用当前选中标签页地址
+python main.py mem show <id>                           # 看完整内容与步骤
+```
+
+`tab list` 和 `page` 的输出也会提示当前站点有几条记忆，`mem recall` 返回按站点匹配度排序的结果。
+
+**创建、修改、删除：**
+
+```
+python main.py mem add --site example.com --title "订单页结构" \
+  --content "订单表格在 #orders，导出按钮 text=导出" --tags 订单,选择器
+
+python main.py mem add --site example.com --title "登录流程" --steps @steps.txt
+# steps.txt 每行一条命令：
+#   type css=#user {{user}}
+#   type css=#pass {{pass}}
+#   click text=登录
+#   dom wait "css=.user-info"
+
+python main.py mem update <id> --content "新说明"      # 也可改 --title/--site/--type/--tags/--steps
+python main.py mem update <id> --disable               # 禁用后 recall 不再返回
+python main.py mem delete <id>
+python main.py mem list --all                          # 列出全部（默认隐藏已禁用）
+```
+
+**执行快捷操作：**
+
+```
+python main.py mem run <id> --dry-run                         # 只展开步骤不执行
+python main.py mem run <id> --var user=alice --var pass=xxx   # 替换 {{user}} / {{pass}}
+python main.py mem run <id> --continue                        # 某步失败继续跑剩余步骤
+```
+
+步骤在当前进程内复用现有命令执行，沿用当前标签页与全局参数（`--tab` / `--frame` 等），
+默认遇错即停；`--json` 返回每一步的 `data` / `error` / 耗时。快捷操作里禁止调用 `mem`、
+`service`、`stop`、`serve`、`config` 这些控制命令。
+
+**可视化网页：**
+
+```
+python main.py mem serve --open        # 默认 http://127.0.0.1:8900/，仅监听本机
+```
+
+页面支持统计卡、关键词搜索、按站点/类型/标签筛选、查看详情、新建、编辑、启用/禁用、删除、导出 JSON。
+
+**注意：** 一次性操作不要创建记忆。记忆数据默认存 `~/.domate/memories.json`，
+可用 `config.json` 的 `memory.file` 修改；可用 `mem export` / `mem import` 备份迁移。
+
 ## 四、典型工作流
 
 ### 场景 A：读懂一个陌生页面
@@ -213,6 +272,18 @@ python main.py shot debug.png        # 截图确认
 
 如果元素不可见或被遮挡，`click` 会拒绝执行；确认要强制点，加 --force。
 
+### 场景 F：把稳定流程存成快捷操作
+
+```
+python main.py mem recall example.com                       # 先查有没有历史记忆
+python main.py mem add --site example.com --title "搜索订单" \
+  --steps '["type css=#q {{kw}}", "click text=查询", "dom wait \"css=.result-row\" --timeout 10"]'
+python main.py mem run 搜索订单 --dry-run --var kw=手机
+python main.py mem run 搜索订单 --var kw=手机 --json
+```
+
+一次性操作不要保存；只把反复要用的站点知识或流程沉淀下来。
+
 ## 五、命令速查
 
 服务与配置
@@ -269,6 +340,20 @@ eval   同 js，面向「取一个值」
 
 ```
 page / goto / back / forward / reload / shot / console / events
+```
+
+记忆
+
+```
+mem recall     按 URL / 域名 / 关键词召回站点记忆（省略参数用当前标签页）
+mem list       列出记忆，--site / --type / --tag / --q / --all
+mem show       查看单条详情
+mem add        创建 note 或 shortcut（--steps 接受多行文本、JSON 数组或 @文件）
+mem update     修改内容/步骤或 --enable / --disable
+mem delete     删除记忆
+mem run        执行快捷操作，--var KEY=VALUE / --dry-run / --continue
+mem serve      启动可视化管理网页（默认 8900，--open 自动开浏览器）
+mem export     导出 JSON；mem import 导入；mem path 查看记忆文件位置
 ```
 
 日志
@@ -332,6 +417,9 @@ server.log_json       结构化日志路径，默认 logs/domate.jsonl
 server.log_max_mb     单个日志文件超过多少 MB 轮转
 dashboard.port        看板端口，默认 8899
 dashboard.window      看板内存窗口条数
+memory.file           记忆文件路径，默认 ~/.domate/memories.json
+memory.web_host       记忆管理网页监听地址，默认 127.0.0.1
+memory.web_port       记忆管理网页端口，默认 8900
 command.timeout       默认命令超时（秒）
 command.retry         超时重试次数（读命令幂等，写命令建议设 0）
 tab.status_title      是否在标题栏显示「读取中/操作中/执行中」
@@ -358,6 +446,9 @@ E_PORT          端口冲突。`python main.py serve --port 8790`，或改 confi
 E_ELEMENT       元素不存在或不可见。用 `dom find` 确认，必要时 --force。
 E_TIMEOUT       页面卡住。放大 `--timeout`，或 `tab stop` 中断加载。
 E_PERM          chrome:// 等受限页面，插件无权注入。
+E_MEMORY        记忆文件损坏、参数校验失败或快捷操作步骤不合法；看错误信息修正，`mem path` 可定位文件。
+E_MEMORY_NOT_FOUND  找不到对应 ID/标题的记忆；用 `mem list --all` 查可用 ID。
+E_MEMORY_EXISTS 同一站点已有同名记忆；改用 `mem update <id>` 修改。
 中文乱码        控制台编码不是 UTF-8；main.py 已强制 UTF-8，若仍异常请换 Windows Terminal。
 插件报「无法在该页面注入脚本」  正常限制，换个普通网页即可。
 
@@ -374,3 +465,4 @@ E_PERM          chrome:// 等受限页面，插件无权注入。
 - 不做网络抓包，也不代理流量；需要接口数据请用 js 调 fetch 或走其它工具。
 - 同一时刻建议只连一个浏览器实例。
 - 无 `allow-same-origin` 的沙箱 iframe 可能无法注入，fenced frame 不支持；`dom frames` 里列不出来的 frame 操作不了。
+- 卡死或无响应的 iframe 会被自动跳过：frame 探测与脚本注入都有超时，不会因为个别 iframe 拖住顶层命令；必要时 reload 页面恢复。

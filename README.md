@@ -17,6 +17,9 @@
 - **脚本注入**：主世界执行，可读写页面全局变量，返回值为 JSON 可序列化的结果。
 - **可观测**：每条 HTTP 请求、命令分发（含每次重试）、连接生命周期、CLI 调用都写成结构化事件，
   自带一个实时日志看板；同时捕获页面 console 输出与用户事件，支持截图。
+- **网站记忆**：按站点保存 note（页面结构/选择器/注意事项）和 shortcut（可回放命令步骤），
+  操作前 `mem recall <url|域名>` 召回，`mem run` 带变量执行；一次性操作不建记忆。
+  自带 `mem serve` 可视化网页管理（筛选/搜索/新建/编辑/删除）。
 - **多语言**：终端文案、帮助文档全部走语言包，内置 `zh-CN` / `en-US`。
 - **零第三方依赖**：只用 Python 标准库（含自己实现的极简 WebSocket 服务端），Windows / Linux / macOS 通用。
 
@@ -89,6 +92,13 @@ python main.py dom tree --depth 4           # 看结构
 python main.py type "css=#q" "DOMate" --submit
 python main.py js "document.title"
 python main.py shot out/page.png
+
+# 记忆：操作前先召回，稳定流程再保存
+python main.py mem recall https://example.com/orders
+python main.py mem add --site example.com --title "登录流程" \
+  --steps '["type css=#user {{u}}", "type css=#pwd {{p}}", "click text=登录"]'
+python main.py mem run 登录流程 --var u=alice --var p=secret
+python main.py mem serve --open
 ```
 
 `python main.py help` 看命令总览，`python main.py help click` 看单命令详细说明，
@@ -179,11 +189,13 @@ $ python main.py dom text "css=h1" --json
                 "keepalive_seconds": 15, "silence_seconds": 0 },
     "command": { "timeout": 30, "retry": 1, "connect_wait": 3.5 },
     "tab": { "status_title": true, "title_flash_ms": 600 },
-    "security": { "allow_js": true, "allow_nav": true }
+    "security": { "allow_js": true, "allow_nav": true },
+    "memory": { "file": "~/.domate/memories.json", "web_host": "127.0.0.1", "web_port": 8900 }
 }
 ```
 
 - `server.token`：非空时，RPC 与 WebSocket 都必须带同一 token（插件设置页填）。防止本机其它程序驱动你的浏览器。
+- `memory.file`：站点记忆文件位置，默认在用户目录 `~/.domate/memories.json`（不污染仓库）；`memory.web_port` 是 `mem serve` 可视化网页端口。
 - `server.keepalive_seconds`：服务端保活间隔，必须小于 30 秒才能阻止浏览器回收插件后台线程。
 - `server.silence_seconds`：多久收不到插件的任何字节就判定连接僵死并断开，0 = 自动（保活间隔的 4 倍且不低于 30 秒）。别设太小，否则被浏览器节流的插件会被误杀。
 - `command.connect_wait`：命令等待插件重连的宽限期，设 0 可让命令在插件离线时立刻失败。
@@ -200,12 +212,14 @@ lib/
   ws.py                 极简 WebSocket 服务端实现
   hub.py                客户端注册表 / 命令路由 / 结果等待
   rpc.py                CLI 侧通讯与自动拉起后台服务
+  memory.py             站点记忆存储、站点归一化、召回与统计
   commands/             按功能分类的命令实现
     tab_cmd.py          标签页
     dom_cmd.py          DOM 读取
     act_cmd.py          交互
     script_cmd.py       脚本注入
     page_cmd.py         导航/截图/日志
+    mem_cmd.py          记忆召回/增删改/快捷操作回放/可视化入口
     log_cmd.py          日志看板/统计/tail/归档
     sys_cmd.py          服务/配置/自检/帮助
   logbook.py            结构化日志（JSONL + 文本镜像 + 轮转）
@@ -216,6 +230,9 @@ lib/
 logview/                日志看板（stdlib HTTP + SSE + 手写前端）
   parser.py             JSONL/文本解析、增量 tail、聚合
   server.py             看板服务与 API
+  web/                  单页前端（index.html / app.css / app.js）
+memview/                记忆库可视化管理网页（stdlib HTTP + 手写前端）
+  server.py             静态页 + REST API（列表/筛选/增删改/导出）
   web/                  单页前端（index.html / app.css / app.js）
 extension/              浏览器插件（MV3）
   background.js         长连接、标签页调度、脚本注入、截图
@@ -246,16 +263,23 @@ python tests/test_keepalive.py
 
 # 5) 后台服务：三平台注册方案、单实例约束、演练不落盘（31 项）
 python tests/test_service.py
+
+# 6) 记忆系统：存储/召回/CLI/可视化 API，临时文件隔离，不需要浏览器（55 项）
+python tests/test_memory.py
+
+# 7) 插件 frame 探测：模拟某个 iframe 卡死，验证顶层命令不被拖死（14 项）
+node tests/bg_frame_probe.js
 ```
 
-五套测试都不需要真实浏览器，改完代码直接跑即可回归。
+七套测试中只有记忆系统需要特别注意：它全用临时记忆文件，不会动你真实的 `~/.domate/memories.json`；
+其余测试不需要真实浏览器，改完代码直接跑即可回归。
 
 ## 已知限制
 
 - **事件是合成的**：点击/输入通过 `dispatchEvent` 触发，`isTrusted=false`。少数风控严格的站点（银行、部分登录页）会识别并拒绝，这类场景需要 CDP 的真实输入通道（后续版本计划）。
 - **截图在后台静默执行**：通过 `chrome.debugger` 的 CDP `Page.captureScreenshot` 取图，不切标签页、不抢焦点、不要求窗口在前台或全屏，窗口最小化也能截；只覆盖视口区域，无整页截图。Chrome 会在顶部显示一条「DOMate Bridge 开始调试此浏览器」的提示条；同一标签页开着 DevTools 时会冲突，需先关闭 DevTools。
 - **受限页面不可操作**：`chrome://`、扩展商店等页面禁止注入脚本。
-- **部分 frame 不可注入**：无 `allow-same-origin` 的沙箱 iframe 可能无法注入，fenced frame 不支持；`dom frames` 里看不到的 frame 就是操作不了的。
+- **部分 frame 不可注入**：无 `allow-same-origin` 的沙箱 iframe 可能无法注入，fenced frame 不支持；`dom frames` 里看不到的 frame 就是操作不了的。卡死或无响应的 iframe 会被自动跳过，不会拖住顶层页面命令（探测/注入都有超时）。
 - **单浏览器实例**：多个 Chrome 同时连接时按标签页 ID 区分，但 ID 在不同实例间可能重复，建议只连一个。
 
 ## 协议

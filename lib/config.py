@@ -72,6 +72,13 @@ DEFAULTS = {
     },
     "screenshot": {
         "dir": "screenshots"
+    },
+    "memory": {
+        # 站点记忆文件默认放用户目录，不污染仓库；可改成任意绝对路径或相对项目根的路径
+        "file": "~/.domate/memories.json",
+        # 记忆可视化网页（mem serve / mem view）监听地址与端口
+        "web_host": "127.0.0.1",
+        "web_port": 8900
     }
 }
 

@@ -47,8 +47,20 @@ def cmd_reload(ctx):
 
 
 # ---------------------------------------------------------------- 页面信息
+def _memory_count(ctx, url):
+    """当前 URL 相关的启用记忆数；记忆文件异常时返回 0，不影响 page 主流程。"""
+    try:
+        from ..memory import MemoryStore, memory_path
+        return MemoryStore(memory_path(ctx.config)).count_for_url(url)
+    except Exception:
+        return 0
+
+
 def cmd_page(ctx):
     data = ctx.call("page.info", {}, timeout=ctx.timeout(3))
+    url = data.get("url") or ""
+    count = _memory_count(ctx, url)
+    data["memory_count"] = count
     if ctx.emit(data):
         return 0
     viewport = data.get("viewport") or {}
@@ -65,6 +77,8 @@ def cmd_page(ctx):
             links=data.get("links", 0), forms=data.get("forms", 0),
             images=data.get("images", 0), elements=data.get("elements", 0))),
     ])
+    if count:
+        ctx.out.info(ctx.text("msg.memory_page_hint", site=url, count=count))
     return 0
 
 

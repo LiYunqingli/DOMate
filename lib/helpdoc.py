@@ -25,7 +25,7 @@ GROUPS = [
         "tab activate", "tab title", "tab reload", "tab stop",
     ]),
     ("help.group.dom", [
-        "dom tree", "dom outline", "dom html", "dom text", "dom find",
+        "dom tree", "dom outline", "dom frames", "dom html", "dom text", "dom find",
         "dom attr", "dom count", "dom info", "dom wait",
     ]),
     ("help.group.act", [
@@ -34,6 +34,10 @@ GROUPS = [
     ]),
     ("help.group.script", ["js", "eval"]),
     ("help.group.page", ["page", "goto", "back", "forward", "reload", "shot", "console", "events"]),
+    ("help.group.mem", [
+        "mem", "mem recall", "mem list", "mem show", "mem add", "mem update",
+        "mem delete", "mem run", "mem serve", "mem export", "mem import", "mem path",
+    ]),
     ("help.group.log", ["log serve", "log stats", "log tail", "log path", "log clear"]),
 ]
 
