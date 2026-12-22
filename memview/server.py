@@ -31,7 +31,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from lib.errors import DomateError
-from lib.memory import (MemoryStore, memory_path, normalize_steps, normalize_tags)
+from lib.memory import SCHEMA_VERSION, MemoryStore, memory_path
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 MIME = {
@@ -144,6 +144,7 @@ class Handler(BaseHTTPRequestHandler):
                         "file": store.path,
                         "exists": os.path.isfile(store.path),
                         "stats": stats,
+                        "schema": SCHEMA_VERSION,
                         "updated_at": store.data.get("updated_at") or None,
                         "memory_served": self.server.started_at,
                         "now": time.time(),
@@ -198,16 +199,22 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             body = self._read_json()
-            kind = body.get("type") or ("shortcut" if body.get("steps") else "note")
+            kind = body.get("type") or ("fn" if body.get("ops") else "note")
+            doc = body.get("doc")
+            if doc is None:
+                doc = body.get("content") or ""
             with self.server.lock:
                 store = self._store()
                 item = store.add(
                     site=body.get("site"),
                     title=body.get("title"),
                     kind=kind,
-                    content=body.get("content") or "",
-                    tags=normalize_tags(body.get("tags")),
-                    steps=normalize_steps(body.get("steps")),
+                    name=body.get("name"),
+                    doc=doc,
+                    tags=body.get("tags"),
+                    params=body.get("params"),
+                    returns=body.get("returns"),
+                    ops=body.get("ops"),
                     enabled=body.get("enabled", True) is not False,
                 )
             return self._ok({"memory": item}, code=201)
@@ -227,13 +234,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self._read_json()
             changes = {}
-            for key in ("site", "title", "type", "content"):
+            for key in ("site", "name", "title", "type", "doc", "tags", "params", "returns", "ops"):
                 if key in body:
                     changes[key] = body[key]
-            if "tags" in body:
-                changes["tags"] = normalize_tags(body["tags"])
-            if "steps" in body:
-                changes["steps"] = normalize_steps(body["steps"])
+            if "doc" not in body and "content" in body:
+                changes["doc"] = body["content"]
             if "enabled" in body:
                 changes["enabled"] = bool(body["enabled"])
             with self.server.lock:

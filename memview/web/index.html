@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DOMate 记忆库</title>
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/app.css?v=2">
 </head>
 <body>
 <header class="top">
@@ -18,22 +18,24 @@
   <div class="top-right">
     <a class="btn ghost" href="/api/export" title="下载全部记忆 JSON">导出 JSON</a>
     <button class="btn ghost" id="refreshBtn" title="重新读取记忆文件">刷新</button>
-    <button class="btn primary" id="newBtn" title="新建一条站点记忆或快捷操作">＋ 新建记忆</button>
+    <button class="btn primary" id="newBtn" title="新建一个站点函数或站点知识">＋ 新建记忆</button>
   </div>
 </header>
+
+<div class="version-warn" id="versionWarn" hidden></div>
 
 <section class="stats" id="stats"></section>
 
 <section class="toolbar">
   <div class="search">
     <span class="search-ico">⌕</span>
-    <input id="q" type="search" placeholder="搜索站点 / 标题 / 标签 / 内容 / 步骤…" autocomplete="off">
+    <input id="q" type="search" placeholder="搜索站点 / 函数名 / 标题 / 标签 / 说明 / 操作…" autocomplete="off">
   </div>
   <select id="siteFilter" title="按站点筛选"><option value="">全部站点</option></select>
   <div class="seg" id="typeSeg">
     <button data-type="" class="on">全部</button>
+    <button data-type="fn">函数</button>
     <button data-type="note">站点知识</button>
-    <button data-type="shortcut">快捷操作</button>
   </div>
   <select id="tagFilter" title="按标签筛选"><option value="">全部标签</option></select>
   <label class="check" title="包含已禁用的记忆">
@@ -57,7 +59,7 @@
     <div class="empty tall" id="detailEmpty">
       <div class="empty-ico">◈</div>
       <p>从左侧选择一条记忆查看详情</p>
-      <p class="muted small">操作网站前先执行 <code>python main.py mem recall &lt;url&gt;</code>；<br>一次性操作不要存成记忆。</p>
+      <p class="muted small">操作网站前先执行 <code>python main.py mem recall &lt;url&gt;</code>；<br>跑通的流程存成函数（fn），用 <code>mem call</code> 调用。</p>
     </div>
 
     <article id="detailView" hidden>
@@ -77,28 +79,39 @@
       <div class="meta-grid">
         <div><span class="meta-k">站点</span><span class="meta-v" id="dSite"></span></div>
         <div><span class="meta-k">ID</span><span class="meta-v mono" id="dId"></span></div>
+        <div id="dNameCell"><span class="meta-k">函数名</span><span class="meta-v mono" id="dName"></span></div>
         <div><span class="meta-k">标签</span><span class="meta-v tags" id="dTags"></span></div>
         <div><span class="meta-k">使用次数</span><span class="meta-v" id="dUses"></span></div>
         <div><span class="meta-k">最近使用</span><span class="meta-v" id="dLastUsed"></span></div>
         <div><span class="meta-k">更新时间</span><span class="meta-v" id="dUpdated"></span></div>
       </div>
 
-      <section class="block" id="dContentBlock">
-        <h3>内容</h3>
-        <pre class="content-pre" id="dContent"></pre>
+      <section class="block">
+        <h3 id="dDocTitle">说明</h3>
+        <pre class="content-pre" id="dDoc"></pre>
       </section>
 
-      <section class="block" id="dStepsBlock">
-        <h3>步骤 <span class="muted small" id="dStepCount"></span></h3>
-        <ol class="steps" id="dSteps"></ol>
-        <p class="muted small" id="dParams" hidden></p>
-        <p class="muted small">每行一条 DOMate 命令；<code>{{name}}</code> 可用 <code>--var name=值</code> 替换。</p>
+      <section class="block" id="dParamsBlock">
+        <h3>参数</h3>
+        <div class="params-list" id="dParams"></div>
+      </section>
+
+      <section class="block" id="dReturnsBlock">
+        <h3>返回值</h3>
+        <pre class="content-pre mono" id="dReturns"></pre>
+      </section>
+
+      <section class="block" id="dOpsBlock">
+        <h3>操作体 <span class="muted small" id="dOpCount"></span></h3>
+        <code class="signature" id="dSignature"></code>
+        <ol class="steps" id="dOps"></ol>
+        <p class="muted small">每个元素是一次操作调用（op + 具名参数）；<code>${args.x}</code> / <code>${vars.x}</code> / <code>${steps.x}</code> 在调用时求值。</p>
       </section>
 
       <section class="block cli-block">
         <h3>命令行</h3>
         <div class="cli-row"><code id="dCmd"></code><button class="btn small" id="copyCmdBtn">复制</button></div>
-        <div class="cli-row" id="dRunRow" hidden><code id="dRunCmd"></code><button class="btn small" id="copyRunBtn">复制</button></div>
+        <div class="cli-row" id="dCallRow" hidden><code id="dCallCmd"></code><button class="btn small" id="copyCallBtn">复制</button></div>
       </section>
     </article>
 
@@ -117,18 +130,23 @@
         <label class="field">
           <span>站点 <b>*</b></span>
           <input id="fSite" type="text" placeholder="example.com 或 https://example.com/page" required>
-          <small class="muted">自动归一化为域名（小写、去 www.）；快捷操作时同一站点不能重名。</small>
-        </label>
-        <label class="field">
-          <span>标题 <b>*</b></span>
-          <input id="fTitle" type="text" placeholder="例如：登录流程 / 订单页结构" required maxlength="160">
+          <small class="muted">自动归一化为域名（小写、去 www.）；同一站点内标题与函数名不能重复。</small>
         </label>
         <label class="field">
           <span>类型</span>
           <select id="fType">
-            <option value="note">site note · 站点知识</option>
-            <option value="shortcut">shortcut · 快捷操作</option>
+            <option value="fn">fn · 函数（可调用，有参数与返回值）</option>
+            <option value="note">note · 站点知识（纯文字说明）</option>
           </select>
+        </label>
+        <label class="field fn-only">
+          <span>函数名 <b>*</b></span>
+          <input id="fName" type="text" placeholder="例如：open_course（字母/数字/下划线）" maxlength="64">
+          <small class="muted">调用时写作 <code>站点/函数名</code>，如 <code>python main.py mem call example.com/open_course</code>。</small>
+        </label>
+        <label class="field">
+          <span>标题 <b>*</b></span>
+          <input id="fTitle" type="text" placeholder="例如：打开课程 / 订单页结构" required maxlength="160">
         </label>
         <label class="field">
           <span>标签</span>
@@ -141,14 +159,31 @@
       </div>
 
       <label class="field full">
-        <span>内容 / 说明</span>
-        <textarea id="fContent" rows="5" placeholder="页面结构、稳定选择器、注意事项…（快捷键 Ctrl+S 保存）"></textarea>
+        <span>说明 / 正文</span>
+        <textarea id="fDoc" rows="4" placeholder="页面结构、稳定选择器、注意事项…（函数里写用途与前置条件）"></textarea>
       </label>
 
-      <label class="field full steps-field" id="fStepsField">
-        <span>操作步骤 <b>*</b>（类型为快捷操作时必填）</span>
-        <textarea id="fSteps" rows="8" spellcheck="false" placeholder="每行一条 DOMate 命令（不含 python main.py），例如：&#10;goto https://example.com/login&#10;type css=#user {{user}}&#10;type css=#pass {{pass}}&#10;click text=登录&#10;dom wait --text 登录成功"></textarea>
-        <small class="muted">支持变量 <code>{{user}}</code>，运行时通过 <code>python main.py mem run &lt;id&gt; --var user=alice</code> 传入；步骤会按当前选中的标签页执行。</small>
+      <label class="field full fn-only">
+        <span>参数 params（JSON 数组）</span>
+        <textarea id="fParams" rows="4" spellcheck="false" placeholder='[{"name":"course_id","type":"string","required":true,"desc":"课程 ID"}, {"name":"page","type":"int","default":1}]'></textarea>
+        <small class="muted">类型：string / int / number / bool / list / object / any；给了 default 即视为可选。</small>
+      </label>
+
+      <label class="field full fn-only">
+        <span>返回值 returns（JSON 对象，可留空）</span>
+        <textarea id="fReturns" rows="2" spellcheck="false" placeholder='{"course_id":"string","opened":"bool"}'></textarea>
+        <small class="muted">声明后调用结束时会校验这个对象里的字段和类型。</small>
+      </label>
+
+      <label class="field full fn-only">
+        <span>操作体 ops（JSON 数组）<b>*</b></span>
+        <textarea id="fOps" rows="10" spellcheck="false" placeholder='[
+  {"op":"goto","url":"https://example.com/course/${args.course_id}"},
+  {"op":"click","target":{"text":"${args.course_name}"}},
+  {"op":"expect","target":{"css":".course-title"},"timeout":5},
+  {"op":"return","value":{"opened":true}}
+]'></textarea>
+        <small class="muted">op 名称：goto/back/forward/reload、click/type/key/hover/scroll/select/check/uncheck/focus/fill、text/html/attr/count/find/info、wait/expect、eval/js、set/if/each/call/return。</small>
       </label>
 
       <div class="form-error" id="formError" hidden></div>
@@ -157,6 +192,6 @@
 </main>
 
 <div class="toast" id="toast" hidden></div>
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=2"></script>
 </body>
 </html>

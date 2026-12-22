@@ -65,7 +65,46 @@
       ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
 
-  function kindLabel(type) { return type === 'shortcut' ? '快捷操作' : '站点知识'; }
+  function kindLabel(type) { return type === 'fn' ? '函数' : '站点知识'; }
+
+  function shortValue(value, limit) {
+    limit = limit || 60;
+    if (typeof value === 'string') {
+      var text = value;
+      if (text.length > limit) return JSON.stringify(text.slice(0, limit) + '…');
+      if (text === '' || /\s|\$\{/.test(text)) return JSON.stringify(text);
+      return text;
+    }
+    if (Array.isArray(value)) {
+      var allOps = value.length && value.every(function (v) { return v && typeof v === 'object' && v.op; });
+      if (allOps) return '[' + value.length + ' ops]';
+      return JSON.stringify(value).slice(0, limit);
+    }
+    if (value && typeof value === 'object') return JSON.stringify(value).slice(0, limit);
+    return JSON.stringify(value);
+  }
+
+  function formatOp(op, limit) {
+    limit = limit || 200;
+    if (!op || typeof op !== 'object') return String(op);
+    var parts = [];
+    Object.keys(op).forEach(function (key) {
+      if (key === 'op') return;
+      parts.push(key + '=' + shortValue(op[key]));
+    });
+    var text = (op.op || '?') + '(' + parts.join(', ') + ')';
+    if (text.length > limit) text = text.slice(0, limit - 1) + '…';
+    return text;
+  }
+
+  function buildCallCommand(item) {
+    if (!item || item.type !== 'fn') return '';
+    var cmd = 'python main.py mem call ' + (item.site || '') + '/' + (item.name || '');
+    (item.params || []).forEach(function (p) {
+      if (p.required !== false) cmd += ' --arg ' + p.name + '=...';
+    });
+    return cmd + ' --json';
+  }
 
   function toast(message, kind) {
     var box = $('toast');
@@ -109,8 +148,8 @@
     var cards = [
       ['全部记忆', s.total || 0, ''],
       ['站点', s.sites || 0, 'info'],
+      ['函数', s.functions || 0, 'accent'],
       ['站点知识', s.notes || 0, 'info'],
-      ['快捷操作', s.shortcuts || 0, 'accent'],
       ['累计使用', s.uses || 0, 'cyan'],
       ['已禁用', s.disabled || 0, 'warn']
     ];
@@ -176,9 +215,12 @@
 
       var top = el('div', 'card-top');
       top.appendChild(el('span', 'pill ' + item.type, kindLabel(item.type)));
-      top.appendChild(el('span', 'card-title', item.title || '(无标题)'));
+      top.appendChild(el('span', 'card-title', item.title || item.name || '(无标题)'));
       card.appendChild(top);
       card.appendChild(el('div', 'card-site', item.site || '-'));
+      if (item.type === 'fn' && item.signature) {
+        card.appendChild(el('div', 'card-signature', item.signature));
+      }
 
       var bottom = el('div', 'card-bottom');
       var tags = el('div', 'card-tags');
@@ -196,14 +238,34 @@
   }
 
   // ------------------------------------------------------------------ 渲染：详情
+  function renderParamRow(param) {
+    var row = el('div', 'param-row');
+    row.appendChild(el('code', 'param-name', param.name || '?'));
+    row.appendChild(el('span', 'pill type-pill', param.type || 'string'));
+    if (param.required === false) {
+      var note = '可选';
+      if (Object.prototype.hasOwnProperty.call(param, 'default')) {
+        note += '，默认 ' + JSON.stringify(param.default);
+      }
+      row.appendChild(el('span', 'muted small', note));
+    } else {
+      row.appendChild(el('span', 'pill warn', '必填'));
+    }
+    if (param.desc) row.appendChild(el('span', 'param-desc', param.desc));
+    return row;
+  }
+
   function fillDetail(item) {
+    var isFn = item.type === 'fn';
     var pill = $('dType');
     pill.textContent = kindLabel(item.type);
     pill.className = 'pill ' + item.type;
-    $('dTitle').textContent = item.title || '(无标题)';
+    $('dTitle').textContent = item.title || item.name || '(无标题)';
     $('dDisabled').hidden = !!item.enabled;
     $('dSite').textContent = item.site || '-';
     $('dId').textContent = item.id;
+    $('dNameCell').hidden = !isFn;
+    $('dName').textContent = item.name || '-';
 
     var tagsBox = clear($('dTags'));
     if (item.tags && item.tags.length) {
@@ -215,34 +277,38 @@
     $('dLastUsed').textContent = fmtTime(item.last_used_at);
     $('dUpdated').textContent = fmtTime(item.updated_at);
 
-    var content = (item.content || '').trim();
-    $('dContentBlock').hidden = !content;
-    $('dContent').textContent = content;
+    var doc = (item.doc || '').trim();
+    $('dDocTitle').textContent = isFn ? '说明' : '正文';
+    $('dDoc').textContent = doc || '（无）';
 
-    var isShortcut = item.type === 'shortcut';
-    $('dStepsBlock').hidden = !isShortcut;
-    var stepsBox = clear($('dSteps'));
-    var steps = item.steps || [];
-    $('dStepCount').textContent = steps.length ? '(' + steps.length + ' 步)' : '';
-    steps.forEach(function (step) {
+    $('dParamsBlock').hidden = !isFn;
+    var paramsBox = clear($('dParams'));
+    var params = item.params || [];
+    if (!params.length) {
+      paramsBox.appendChild(el('span', 'muted small', '（无参数）'));
+    } else {
+      params.forEach(function (param) { paramsBox.appendChild(renderParamRow(param)); });
+    }
+
+    var returns = item.returns || {};
+    var returnKeys = Object.keys(returns);
+    $('dReturnsBlock').hidden = !isFn || !returnKeys.length;
+    $('dReturns').textContent = returnKeys.length ? JSON.stringify(returns, null, 2) : '';
+
+    $('dOpsBlock').hidden = !isFn;
+    $('dSignature').textContent = item.signature || '';
+    var opsBox = clear($('dOps'));
+    var ops = item.ops || [];
+    $('dOpCount').textContent = ops.length ? '(' + ops.length + ' 条操作)' : '';
+    ops.forEach(function (op) {
       var li = document.createElement('li');
-      li.appendChild(el('code', '', step));
-      stepsBox.appendChild(li);
+      li.appendChild(el('code', '', formatOp(op)));
+      opsBox.appendChild(li);
     });
 
-    var params = item.params || [];
-    $('dParams').hidden = !params.length;
-    $('dParams').textContent = params.length
-      ? '参数：' + params.map(function (p) { return '--var ' + p + '=值'; }).join(' ')
-      : '';
-
     $('dCmd').textContent = 'python main.py mem show ' + item.id;
-    $('dRunRow').hidden = !isShortcut;
-    if (isShortcut) {
-      var runCmd = 'python main.py mem run ' + item.id;
-      params.forEach(function (p) { runCmd += ' --var ' + p + '=...'; });
-      $('dRunCmd').textContent = runCmd;
-    }
+    $('dCallRow').hidden = !isFn;
+    $('dCallCmd').textContent = buildCallCommand(item);
     $('toggleBtn').textContent = item.enabled ? '禁用' : '启用';
   }
 
@@ -286,20 +352,32 @@
   }
 
   function syncTypeFields() {
-    var isShortcut = $('fType').value === 'shortcut';
-    $('fStepsField').hidden = !isShortcut;
-    $('fSteps').required = isShortcut;
+    var isFn = $('fType').value === 'fn';
+    var nodes = document.querySelectorAll('.fn-only');
+    for (var i = 0; i < nodes.length; i++) nodes[i].hidden = !isFn;
+    $('fName').required = isFn;
+    $('fOps').required = isFn;
+  }
+
+  function prettyJson(value, fallback) {
+    if (value === undefined || value === null) return fallback;
+    if (Array.isArray(value) && !value.length) return fallback;
+    if (typeof value === 'object' && !Array.isArray(value) && !Object.keys(value).length) return fallback;
+    return JSON.stringify(value, null, 2);
   }
 
   function fillForm(item) {
     $('formTitle').textContent = item ? ('编辑记忆  ' + item.id) : '新建记忆';
     $('fSite').value = item ? (item.site || '') : (state.filter.site || '');
+    $('fType').value = item ? (item.type || 'note') : (state.filter.type || 'fn');
+    $('fName').value = item ? (item.name || '') : '';
     $('fTitle').value = item ? (item.title || '') : '';
-    $('fType').value = item ? (item.type || 'note') : (state.filter.type || 'note');
     $('fTags').value = item ? (item.tags || []).join(', ') : (state.filter.tag || '');
     $('fEnabled').checked = item ? !!item.enabled : true;
-    $('fContent').value = item ? (item.content || '') : '';
-    $('fSteps').value = item ? (item.steps || []).join('\n') : '';
+    $('fDoc').value = item ? (item.doc || '') : '';
+    $('fParams').value = item ? prettyJson(item.params, '') : '';
+    $('fReturns').value = item ? prettyJson(item.returns, '') : '';
+    $('fOps').value = item ? prettyJson(item.ops, '') : '';
     $('formError').hidden = true;
     $('formError').textContent = '';
     syncTypeFields();
@@ -340,27 +418,54 @@
     box.hidden = false;
   }
 
+  function parseJsonField(id, label, fallback) {
+    var raw = $(id).value.trim();
+    if (!raw) return fallback;
+    try {
+      return JSON.parse(raw);
+    } catch (e) {
+      throw new Error(label + ' 不是合法 JSON：' + e.message);
+    }
+  }
+
   function submitForm(ev) {
     if (ev) ev.preventDefault();
     var site = $('fSite').value.trim();
     var title = $('fTitle').value.trim();
     var type = $('fType').value;
-    var content = $('fContent').value;
+    var doc = $('fDoc').value;
     var tags = $('fTags').value.split(/[,，]/).map(function (s) { return s.trim(); })
       .filter(function (s) { return !!s; });
-    var steps = $('fSteps').value.split(/\r?\n/).map(function (s) { return s.trim(); })
-      .filter(function (s) { return !!s && s.charAt(0) !== '#'; });
     var enabled = $('fEnabled').checked;
 
     if (!site) { showFormError('请填写站点（例如 example.com）'); $('fSite').focus(); return; }
     if (!title) { showFormError('请填写标题'); $('fTitle').focus(); return; }
-    if (type === 'shortcut' && !steps.length) {
-      showFormError('快捷操作至少需要一条步骤（每行一条 DOMate 命令）');
-      $('fSteps').focus();
-      return;
+
+    var payload = { site: site, title: title, type: type, doc: doc, tags: tags, enabled: enabled };
+    if (type === 'fn') {
+      var name = $('fName').value.trim();
+      if (!name) { showFormError('函数记忆需要函数名（字母/数字/下划线）'); $('fName').focus(); return; }
+      var params, returns, ops;
+      try {
+        params = parseJsonField('fParams', '参数 params', []);
+        returns = parseJsonField('fReturns', '返回值 returns', {});
+        ops = parseJsonField('fOps', '操作体 ops', []);
+      } catch (e) {
+        showFormError(e.message);
+        return;
+      }
+      if (!Array.isArray(params)) { showFormError('参数 params 必须是 JSON 数组'); $('fParams').focus(); return; }
+      if (typeof returns !== 'object' || Array.isArray(returns) || returns === null) {
+        showFormError('返回值 returns 必须是 JSON 对象'); $('fReturns').focus(); return;
+      }
+      if (!Array.isArray(ops) || !ops.length) {
+        showFormError('函数记忆至少需要一条操作（JSON 数组）'); $('fOps').focus(); return;
+      }
+      payload.name = name;
+      payload.params = params;
+      payload.returns = returns;
+      payload.ops = ops;
     }
-    var payload = { site: site, title: title, type: type, content: content, tags: tags, enabled: enabled };
-    if (type === 'shortcut') payload.steps = steps;
 
     var saveBtn = $('saveBtn');
     saveBtn.disabled = true;
@@ -375,7 +480,7 @@
       state.selectedId = saved.id;
       state.editingId = null;
       state.mode = 'view';
-      toast('已保存：' + saved.title, 'ok');
+      toast('已保存：' + (saved.title || saved.name), 'ok');
       return loadList().then(function () {
         if (!findItem(saved.id)) {
           // 新保存的条目被当前筛选条件挡住时，清掉筛选让用户看到结果
@@ -394,9 +499,9 @@
   function deleteCurrent() {
     var item = findItem(state.selectedId);
     if (!item) return;
-    if (!window.confirm('确定删除「' + item.title + '」？此操作不可撤销。')) return;
+    if (!window.confirm('确定删除「' + (item.title || item.name) + '」？此操作不可撤销。')) return;
     api('/api/memories/' + encodeURIComponent(item.id), { method: 'DELETE' }).then(function () {
-      toast('已删除：' + item.title, 'ok');
+      toast('已删除：' + (item.title || item.name), 'ok');
       state.selectedId = null;
       state.mode = 'empty';
       return loadList();
@@ -412,7 +517,7 @@
       method: 'PUT',
       body: { enabled: !item.enabled }
     }).then(function () {
-      toast((item.enabled ? '已禁用：' : '已启用：') + item.title, 'ok');
+      toast((item.enabled ? '已禁用：' : '已启用：') + (item.title || item.name), 'ok');
       return loadList();
     }).catch(function (err) {
       toast('操作失败：' + err.message, 'err');
@@ -420,6 +525,22 @@
   }
 
   // ------------------------------------------------------------------ 加载
+  // 服务端与本页使用的数据格式版本；不一致说明进程还是旧代码，给出明确提示
+  var EXPECT_SCHEMA = 2;
+
+  function checkVersion() {
+    return api('/api/meta').then(function (meta) {
+      var box = $('versionWarn');
+      var stale = meta.schema !== EXPECT_SCHEMA;
+      if (stale) {
+        box.textContent = '后端与页面版本不一致（后端 schema=' + (meta.schema || '未知') +
+          '，页面需要 ' + EXPECT_SCHEMA + '）：当前 mem serve 进程仍在运行旧代码。' +
+          '请停止该进程后重新执行 python main.py mem serve，再刷新本页。';
+      }
+      box.hidden = !stale;
+    }).catch(function () { /* meta 失败不阻塞列表加载 */ });
+  }
+
   function queryString() {
     var f = state.filter;
     var params = [];
@@ -474,7 +595,7 @@
     $('fType').addEventListener('change', syncTypeFields);
 
     $('copyCmdBtn').addEventListener('click', function () { copyText($('dCmd').textContent); });
-    $('copyRunBtn').addEventListener('click', function () { copyText($('dRunCmd').textContent); });
+    $('copyCallBtn').addEventListener('click', function () { copyText($('dCallCmd').textContent); });
 
     $('q').addEventListener('input', function (ev) {
       state.filter.q = ev.target.value.trim();
@@ -524,5 +645,6 @@
 
   // ------------------------------------------------------------------ 启动
   bind();
+  checkVersion();
   loadList();
 })();
