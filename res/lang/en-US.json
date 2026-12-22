@@ -51,7 +51,8 @@
             "port": "Use another port: domate serve --port 8790",
             "debug": "Set DOMATE_DEBUG=1 to see the full traceback",
             "selector": "Run domate dom outline to list clickable elements and their indexes"
-        }
+        },
+        "E_FRAME": "Frame not found: {message}"
     },
     "field": {
         "server": "Server",
@@ -73,6 +74,7 @@
         "n": "#",
         "rect": "Rect",
         "idx": "Idx",
+        "frame": "Frame",
         "classes": "Classes",
         "visible": "Visible",
         "enabled": "Enabled",
@@ -107,7 +109,9 @@
         "disabled": "disabled",
         "hidden": "hidden",
         "visible": "visible",
-        "checked": "checked"
+        "checked": "checked",
+        "top": "top",
+        "focus": "focus"
     },
     "tab": {
         "flag": {
@@ -121,6 +125,7 @@
         "index": "Pick the Nth match (1-based)",
         "json": "Emit JSON (for scripts/AI)",
         "tab": "Target tab: id / seq / title fragment; defaults to the selected tab",
+        "frame": "Target frame: top / frameId / URL fragment; auto-detected by default (cross-origin iframes included)",
         "timeout": "Command timeout in seconds",
         "lang": "Language: zh-CN / en-US",
         "port": "Local service port (overrides config.json)",
@@ -218,7 +223,9 @@
         "log_path_title": "Log files",
         "log_clear_title": "These files will be archived (not deleted):",
         "log_clear_confirm": "Re-run with -y to proceed: python main.py log clear -y",
-        "log_archived": "Archived: {path}"
+        "log_archived": "Archived: {path}",
+        "frames_empty": "No frames found",
+        "frames_hint": "{count} frame(s); use --frame <frameId|URL fragment> to target one"
     },
     "help": {
         "title": "{name} {version} · drive the browser from your terminal",
@@ -479,6 +486,19 @@
             "related": [
                 "click",
                 "type"
+            ]
+        },
+        "dom_frames": {
+            "brief": "List all frames on the page (cross-origin iframes included)",
+            "desc": "Lists the top page and every iframe (including cross-origin ones) with frameId, URL and title. Then target one with --frame <frameId|URL fragment>; without it, targets are auto-detected by selector.",
+            "examples": [
+                "dom frames",
+                "dom frames --json",
+                "dom outline --frame 12"
+            ],
+            "related": [
+                "dom outline",
+                "click"
             ]
         },
         "dom_html": {
@@ -772,7 +792,7 @@
         },
         "shot": {
             "brief": "Take a screenshot",
-            "desc": "Captures the visible area of the tab into an image file. Without a path it lands in the screenshots folder.",
+            "desc": "Captures the visible area of the tab silently in the background: no tab switching, no focus stealing, works even when the window is minimized. Without a path it lands in the screenshots folder.",
             "arg": {
                 "path": "Output path, auto-named by default"
             },

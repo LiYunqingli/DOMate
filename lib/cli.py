@@ -45,6 +45,7 @@ EXIT_CODES = {
     "E_NO_TAB": 1,
     "E_ELEMENT": 1,
     "E_SELECTOR_MISS": 1,
+    "E_FRAME": 1,
 }
 
 
@@ -80,6 +81,8 @@ def build_parser(i18n):
                                help=i18n.t("arg.json"))
     global_parser.add_argument("--tab", default=argparse.SUPPRESS,
                                help=i18n.t("arg.tab"))
+    global_parser.add_argument("--frame", default=argparse.SUPPRESS,
+                               help=i18n.t("arg.frame"))
     global_parser.add_argument("--timeout", type=float, default=argparse.SUPPRESS,
                                help=i18n.t("arg.timeout"))
     global_parser.add_argument("--lang", default=argparse.SUPPRESS, help=i18n.t("arg.lang"))

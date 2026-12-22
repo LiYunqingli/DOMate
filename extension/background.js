@@ -17,6 +17,10 @@ let reconnectTimer = null;
 let heartbeatTimer = null;
 let tabSyncTimer = null;
 
+// 每个标签页最近一次 dom.outline 的索引归属：idx -> frameId。
+// 索引跨 frame 全局编号，点 `click 3` 时靠这张表找到元素所在的 frame。
+const idxMaps = new Map();
+
 // 重连节奏：
 //   断线后的头 15 秒（大概率是本地服务刚重启），用 250ms 起步的快重试，
 //   这样服务一端口就绪就能立刻连上，用户几乎看不到空窗；
@@ -273,7 +277,11 @@ function scheduleTabSync() {
         try { chrome.tabs[name].addListener(() => scheduleTabSync()); } catch (e) { /* 忽略 */ }
     });
 
+chrome.tabs.onRemoved.addListener((tabId) => { idxMaps.delete(tabId); });
+
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    // 页面或 iframe 导航后旧索引全部失效
+    if (changeInfo.url || changeInfo.status === 'loading') idxMaps.delete(tabId);
     if (changeInfo.url || changeInfo.title || changeInfo.status === 'complete') {
         scheduleTabSync();
     }
@@ -332,6 +340,7 @@ async function handleCommand(msg) {
 
 async function runAction(action, tabId, params) {
     if (action.indexOf('tab.') === 0) return tabAction(action, tabId, params);
+    if (action === 'frame.list') return listFrames(tabId);
     if (action === 'nav.goto') return navigate(tabId, params.url, params.wait !== false);
     if (action === 'nav.back') return stepHistory(tabId, -1 * (params.steps || 1));
     if (action === 'nav.forward') return stepHistory(tabId, params.steps || 1);
@@ -350,8 +359,9 @@ async function runAction(action, tabId, params) {
 }
 
 // -------------------------------------------------------------------- 页面侧执行
-function sendToTab(tabId, message, timeout) {
+function sendToTab(tabId, message, timeout, frameId) {
     timeout = timeout || 20000;
+    const target = { frameId: frameId == null ? 0 : frameId };
     return new Promise((resolve, reject) => {
         let settled = false;
         const timer = setTimeout(() => {
@@ -361,7 +371,7 @@ function sendToTab(tabId, message, timeout) {
         }, timeout);
 
         try {
-            chrome.tabs.sendMessage(tabId, message, (resp) => {
+            chrome.tabs.sendMessage(tabId, message, target, (resp) => {
                 if (settled) return;
                 settled = true;
                 clearTimeout(timer);
@@ -390,38 +400,334 @@ function sendToTab(tabId, message, timeout) {
     });
 }
 
+// 探测标签页内所有 frame（含跨域 iframe），并给缺少内容脚本的 frame 补注入。
+// 返回 [{frameId, url, title, bridge, engine, focus}]，顶层 frame 永远排第一。
 async function ensureContent(tabId) {
+    let frames;
     try {
-        await sendToTab(tabId, { op: '__ping' }, 1200);
-        return;
-    } catch (e) {
-        // 标签页在插件安装前就打开了，或页面刷新导致内容脚本丢失：手动注入
+        frames = await probeFrames(tabId);
+    } catch (err) {
+        throw mkError('E_PERM', '无法在该页面注入脚本（chrome:// 等受限页面）：' + ((err && err.message) || err), 'browser');
     }
+    const missing = frames.filter((f) => !f.bridge || !f.engine).map((f) => f.frameId);
+    if (missing.length) {
+        try {
+            await chrome.scripting.executeScript({
+                target: { tabId: tabId, frameIds: missing },
+                files: ['engine.js', 'content.js']
+            });
+        } catch (err) {
+            // 个别受限 frame 注入失败不能拖垮整页：逐个重试，失败的跳过
+            for (const fid of missing) {
+                try {
+                    await chrome.scripting.executeScript({
+                        target: { tabId: tabId, frameIds: [fid] },
+                        files: ['engine.js', 'content.js']
+                    });
+                } catch (e2) { /* 跳过该 frame */ }
+            }
+        }
+    }
+    return frames;
+}
+
+async function probeFrames(tabId) {
+    const probe = function () {
+        const el = document.activeElement;
+        return {
+            url: location.href,
+            title: document.title,
+            bridge: !!window.__DOMATE_BRIDGE__,
+            engine: !!window.DOMateEngine,
+            focus: document.hasFocus(),
+            active: !!(el && el !== document.body && el !== document.documentElement)
+        };
+    };
+    let results;
     try {
-        await chrome.scripting.executeScript({
-            target: { tabId: tabId, allFrames: false },
-            files: ['engine.js', 'content.js']
+        results = await chrome.scripting.executeScript({
+            target: { tabId: tabId, allFrames: true },
+            func: probe
         });
     } catch (err) {
-        throw mkError('E_PERM', '无法在该页面注入脚本（chrome:// 等受限页面）：' + err.message, 'browser');
+        // 页面里存在不可注入的 frame 时 allFrames 可能整体失败，退回顶层再试
+        results = await chrome.scripting.executeScript({
+            target: { tabId: tabId, frameIds: [0] },
+            func: probe
+        });
     }
-    await sleep(80);
+    const frames = (results || []).map((r) => {
+        const v = r.result || {};
+        return {
+            frameId: r.frameId,
+            url: v.url || '',
+            title: v.title || '',
+            bridge: !!v.bridge,
+            engine: !!v.engine,
+            focus: !!v.focus,
+            active: !!v.active
+        };
+    });
+    // 顶层固定排第一，其余保持浏览器返回的 frame 顺序
+    frames.sort((a, b) => (a.frameId === 0 ? 0 : 1) - (b.frameId === 0 ? 0 : 1));
+    return frames;
+}
+
+async function listFrames(tabId) {
+    const frames = await ensureContent(tabId);
+    return {
+        frames: frames.map((f) => ({
+            frameId: f.frameId,
+            url: f.url,
+            title: f.title,
+            top: f.frameId === 0,
+            focus: f.focus
+        })),
+        count: frames.length
+    };
+}
+
+// -------------------------------------------------------------------- frame 路由
+function frameParam(params) {
+    if (!params) return null;
+    const v = params.frame;
+    if (v === undefined || v === null || v === '') return null;
+    return v;
+}
+
+// frame 参数：top/main/0 = 顶层；纯数字 = frameId；其它按 URL 子串匹配（优先非顶层）
+function resolveFrameSpec(frames, spec) {
+    if (spec === null || spec === undefined || spec === '') return 0;
+    const text = String(spec).trim();
+    if (!text) return 0;
+    if (/^(top|main|0)$/i.test(text)) return 0;
+    if (/^\d+$/.test(text)) {
+        const id = Number(text);
+        if (frames.some((f) => f.frameId === id)) return id;
+        throw mkError('E_FRAME', '找不到 frame: ' + text + '（用 dom frames 查看可用 frame）', 'frame');
+    }
+    const needle = text.toLowerCase();
+    const hit = frames.find((f) => f.frameId !== 0 && f.url.toLowerCase().indexOf(needle) >= 0)
+        || frames.find((f) => f.url.toLowerCase().indexOf(needle) >= 0);
+    if (!hit) throw mkError('E_FRAME', '没有匹配的 frame: ' + text, 'frame');
+    return hit.frameId;
+}
+
+const IDX_SELECTOR_RE = /^\[data-domate-idx="(\d+)"\]$/;
+
+function idxRefOf(selector) {
+    if (!selector || selector.by !== 'css' || typeof selector.value !== 'string') return null;
+    const m = IDX_SELECTOR_RE.exec(selector.value);
+    return m ? m[1] : null;
+}
+
+async function resolveFrameId(tabId, action, params, frames) {
+    const explicit = frameParam(params);
+    if (explicit !== null) return resolveFrameSpec(frames, explicit);
+
+    // 按键发给当前拥有焦点的 frame（焦点在 iframe 里时顶层 activeElement 只是 iframe 元素）。
+    // 浏览器窗口没聚焦时 document.hasFocus() 全是 false，此时退而找最深层有 activeElement 的 frame。
+    if (action === 'act.key') {
+        const focused = frames.find((f) => f.focus);
+        if (focused) return focused.frameId;
+        let deep = 0;
+        for (const f of frames) {
+            if (f.active) deep = f.frameId;
+        }
+        return deep;
+    }
+
+    const selector = params && params.selector;
+    if (!selector || !selector.value) return 0;
+
+    const idx = idxRefOf(selector);
+    if (idx !== null) {
+        const map = idxMaps.get(tabId);
+        if (map && map.has(idx)) {
+            const fid = map.get(idx);
+            try {
+                const data = await sendToTab(tabId, { op: 'dom.count', params: { selector: selector } }, 5000, fid);
+                if (data && Number(data.count) > 0) return fid;
+            } catch (e) {
+                if (e && e.code === 'E_SELECTOR') throw e;
+            }
+            map.delete(idx);  // 索引已失效（iframe 导航过）：删掉，走下面的重新探测
+        }
+    }
+
+    // 选择器探测：顶层优先，依次找第一个匹配数足够（>= index）的 frame
+    const need = selector.index ? Number(selector.index) : 1;
+    for (const f of frames) {
+        try {
+            const data = await sendToTab(tabId, { op: 'dom.count', params: { selector: selector } }, 5000, f.frameId);
+            if (data && Number(data.count) >= need) return f.frameId;
+        } catch (e) {
+            if (e && e.code === 'E_SELECTOR') throw e;
+            // 该 frame 不可访问：跳过
+        }
+    }
+    return 0;
+}
+
+// 跨 frame 聚合 outline：索引全局连续编号，并记住每个索引属于哪个 frame
+async function outlineAcrossFrames(tabId, params, frames, timeout) {
+    const max = Number(params.max) > 0 ? Number(params.max) : 300;
+    const all = !!params.all;
+    const explicit = frameParam(params);
+    const targets = explicit !== null
+        ? frames.filter((f) => f.frameId === resolveFrameSpec(frames, explicit))
+        : frames;
+    const items = [];
+    const map = new Map();
+    let start = 0;
+    for (const f of targets) {
+        const remain = max - items.length;
+        if (remain <= 0) break;
+        let data;
+        try {
+            data = await sendToTab(tabId, {
+                op: 'dom.outline',
+                params: { max: remain, all: all, idxStart: start }
+            }, timeout, f.frameId);
+        } catch (e) {
+            if (targets.length === 1) throw e;
+            continue;
+        }
+        const list = (data && data.items) || [];
+        for (const item of list) {
+            items.push(Object.assign({}, item, { frameId: f.frameId, frameUrl: f.url }));
+            map.set(String(item.idx), f.frameId);
+        }
+        start += list.length;
+    }
+    idxMaps.set(tabId, map);
+    return { items: items, count: items.length };
+}
+
+// 批量填表：每个字段各自定位所在 frame，按 frame 分组执行
+async function fillAcrossFrames(tabId, params, frames, timeout) {
+    const fields = params.fields || [];
+    const groups = new Map();
+    for (const field of fields) {
+        let fid = 0;
+        try {
+            fid = await resolveFrameId(tabId, 'act.fill', { selector: field.selector, frame: params.frame }, frames);
+        } catch (e) {
+            if (e && e.code === 'E_SELECTOR') throw e;
+            fid = 0;
+        }
+        if (!groups.has(fid)) groups.set(fid, []);
+        groups.get(fid).push(field);
+    }
+    let count = 0;
+    const failed = [];
+    let lastFrame = 0;
+    for (const [fid, list] of groups) {
+        const data = await sendToTab(tabId, { op: 'act.fill', params: { fields: list, submit: false } }, timeout, fid);
+        count += (data && data.count) || 0;
+        for (const item of (data && data.failed) || []) failed.push(item);
+        lastFrame = fid;
+    }
+    if (params.submit) {
+        try {
+            await sendToTab(tabId, { op: 'act.fill', params: { fields: [], submit: true } }, timeout, lastFrame);
+        } catch (e) { /* 提交失败不覆盖已填结果 */ }
+    }
+    return { count: count, failed: failed };
+}
+
+// 跨 frame 等待：任意 frame 命中即算出现；gone 则要求所有 frame 都没有
+async function waitAcrossFrames(tabId, params, frames, timeout) {
+    const total = Math.max(0.1, Number(params.timeout) || 8) * 1000;
+    const interval = Math.max(50, Number(params.interval) || 150);
+    const start = Date.now();
+    const deadline = start + total;
+
+    if (params.selector) {
+        // 先校验选择器语法，避免非法选择器被吞成「等待超时」
+        try {
+            await sendToTab(tabId, { op: 'dom.count', params: { selector: params.selector } }, 5000, 0);
+        } catch (e) {
+            if (e && e.code === 'E_SELECTOR') throw e;
+        }
+    }
+
+    while (true) {
+        let hits;
+        try {
+            hits = await probeWait(tabId, params);
+        } catch (e) {
+            // 探测失败（页面跳转/受限）：退回顶层引擎等待
+            const clean = Object.assign({}, params);
+            delete clean.frame;
+            return sendToTab(tabId, { op: 'dom.wait', params: clean }, Math.max(20000, total + 2000), 0);
+        }
+        const matched = hits.filter((h) => h.hit);
+        const ok = params.gone ? matched.length === 0 : matched.length > 0;
+        if (ok) {
+            const data = { found: true, elapsed: Date.now() - start };
+            if (matched.length) data.frameId = matched[0].frameId;
+            return data;
+        }
+        if (Date.now() >= deadline) return { found: false, elapsed: Date.now() - start };
+        await sleep(Math.min(interval, Math.max(0, deadline - Date.now())));
+    }
+}
+
+async function probeWait(tabId, params) {
+    const selector = params.selector || null;
+    const text = params.text == null ? null : String(params.text);
+    const results = await chrome.scripting.executeScript({
+        target: { tabId: tabId, allFrames: true },
+        args: [selector, text],
+        func: async function (sel, needle) {
+            try {
+                if (sel) {
+                    if (!window.DOMateEngine) return false;
+                    const r = await window.DOMateEngine.run('dom.count', { selector: sel });
+                    return !!(r && r.count > 0);
+                }
+                const body = document.body || document.documentElement;
+                const raw = body ? (body.innerText != null ? body.innerText : body.textContent) : '';
+                const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+                return norm(raw).indexOf(norm(needle)) >= 0;
+            } catch (e) {
+                return false;
+            }
+        }
+    });
+    return (results || []).map((r) => ({ frameId: r.frameId, hit: !!r.result }));
 }
 
 async function runInPage(tabId, action, params) {
-    await ensureContent(tabId);
-    const timeout = Math.max(20000, ((params && params.timeout) || 0) * 1000 + 2000);
-    const data = await sendToTab(tabId, { op: action, params: params || {} }, timeout);
+    params = params || {};
+    const frames = await ensureContent(tabId);
+    const timeout = Math.max(20000, (params.timeout || 0) * 1000 + 2000);
+
+    if (action === 'dom.outline') return outlineAcrossFrames(tabId, params, frames, timeout);
+    if (action === 'act.fill') return fillAcrossFrames(tabId, params, frames, timeout);
+    if (action === 'dom.wait' && frameParam(params) === null) {
+        return waitAcrossFrames(tabId, params, frames, timeout);
+    }
+
+    const frameId = await resolveFrameId(tabId, action, params, frames);
+    const clean = Object.assign({}, params);
+    delete clean.frame;
+    const data = await sendToTab(tabId, { op: action, params: clean }, timeout, frameId);
     // 点击/输入可能触发跳转，等页面稳定下来再回包，避免后续命令打到旧页面
-    if ((action === 'act.click' || action === 'act.type') && params && params.waitNav) {
+    if ((action === 'act.click' || action === 'act.type') && params.waitNav) {
         await waitComplete(tabId, 20000);
+    }
+    if (data && typeof data === 'object' && !Array.isArray(data)) {
+        const frame = frames.find((f) => f.frameId === frameId);
+        data.frame = { frameId: frameId, url: frame ? frame.url : '' };
     }
     return data;
 }
 
 async function pageStop(tabId) {
     try {
-        await sendToTab(tabId, { op: 'page.stop' }, 3000);
+        await sendToTab(tabId, { op: 'page.stop' }, 3000, 0);
     } catch (e) {
         await chrome.tabs.reload(tabId);
     }
@@ -432,9 +738,11 @@ async function injectScript(tabId, params) {
     const source = String(params.code || '');
     if (!source.trim()) throw mkError('E_USAGE', '脚本内容为空');
     const world = params.world === 'ISOLATED' ? 'ISOLATED' : 'MAIN';
+    const frames = await ensureContent(tabId);
+    const frameId = resolveFrameSpec(frames, frameParam(params));
 
     const results = await chrome.scripting.executeScript({
-        target: { tabId: tabId, allFrames: false },
+        target: { tabId: tabId, frameIds: [frameId] },
         world: world,
         args: [source],
         func: function (code) {
@@ -482,10 +790,12 @@ async function injectScript(tabId, params) {
         }
     });
 
-    const result = results && results[0] && results[0].result;
+    const entry = (results || []).find((r) => r.frameId === frameId) || (results && results[0]);
+    const result = entry && entry.result;
     if (!result) throw mkError('E_SCRIPT', '脚本没有返回结果');
     if (!result.ok) throw mkError(result.error.code || 'E_SCRIPT', result.error.message);
-    return { value: result.value, type: result.type };
+    const frame = frames.find((f) => f.frameId === frameId);
+    return { value: result.value, type: result.type, frame: { frameId: frameId, url: frame ? frame.url : '' } };
 }
 
 // -------------------------------------------------------------------- 标签页动作
@@ -616,24 +926,115 @@ async function stepHistory(tabId, steps) {
 }
 
 // -------------------------------------------------------------------- 截图
-async function screenshot(tabId, params) {
-    const tab = await chrome.tabs.get(tabId);
-    let restoreId = null;
-    if (!tab.active) {
-        const [active] = await chrome.tabs.query({ windowId: tab.windowId, active: true });
-        restoreId = active ? active.id : null;
-        await chrome.tabs.update(tabId, { active: true });
-        await sleep(300);
-    }
-    const format = params.format === 'jpeg' ? 'jpeg' : 'png';
-    const options = { format: format };
-    if (format === 'jpeg') options.quality = Math.min(100, Math.max(10, params.quality || 85));
-    const image = await chrome.tabs.captureVisibleTab(tab.windowId, options);
-    if (restoreId != null) {
-        try { await chrome.tabs.update(restoreId, { active: true }); } catch (e) { /* 忽略 */ }
-    }
-    return { image: image, viewport: { w: tab.width, h: tab.height }, format: format };
+// 后台静默截图：通过 CDP（chrome.debugger）的 Page.captureScreenshot 直接向
+// 目标标签页的渲染进程取图。
+// 和旧的 chrome.tabs.captureVisibleTab 相比：
+//   - 不需要把标签页切到前台，不抢焦点，不改变当前活动标签页；
+//   - 窗口最小化、被其它窗口遮挡、浏览器不是全屏都能截；
+//   - 目标页在后台也可以截。
+// 旧的 captureVisibleTab 只能截「某窗口当前活动标签页的可见区域」，
+// 所以以前必须先激活目标标签页再切回去，会闪屏、抢焦点，窗口最小化时直接失败。
+const debuggerRefs = new Map();  // tabId -> 当前持有调试会话的并发数
+
+function errText(err) {
+    return (err && err.message) ? err.message : String(err);
 }
+
+async function acquireDebugger(tabId) {
+    const count = debuggerRefs.get(tabId) || 0;
+    if (count > 0) {
+        debuggerRefs.set(tabId, count + 1);
+        return;
+    }
+    let attached = false;
+    try {
+        await chrome.debugger.attach({ tabId: tabId }, '1.3');
+        attached = true;
+    } catch (err) {
+        if (/already attached/i.test(errText(err))) {
+            // 可能是上次异常中断遗留的自家会话：先解绑再重挂一次。
+            // 如果是 DevTools 或别的扩展占着，detach 会失败，下面的 attach 也会失败。
+            try {
+                await chrome.debugger.detach({ tabId: tabId });
+                await chrome.debugger.attach({ tabId: tabId }, '1.3');
+                attached = true;
+            } catch (e2) {
+                throw mkError('E_CAPTURE',
+                    '无法后台截图：标签页正被 DevTools 或其它调试器占用，请关闭后重试（' + errText(e2) + '）');
+            }
+        } else {
+            throw mkError('E_CAPTURE', '无法后台截图：' + errText(err));
+        }
+    }
+    if (attached) debuggerRefs.set(tabId, 1);
+}
+
+async function releaseDebugger(tabId) {
+    const count = debuggerRefs.get(tabId) || 0;
+    if (count > 1) {
+        debuggerRefs.set(tabId, count - 1);
+        return;
+    }
+    debuggerRefs.delete(tabId);
+    try { await chrome.debugger.detach({ tabId: tabId }); } catch (e) { /* 已断开，忽略 */ }
+}
+
+async function screenshot(tabId, params) {
+    const format = params.format === 'jpeg' ? 'jpeg' : 'png';
+    const quality = Math.min(100, Math.max(10, Number(params.quality) || 85));
+    const tab = await chrome.tabs.get(tabId);
+    if (tab.discarded) {
+        throw mkError('E_CAPTURE', '标签页已被浏览器休眠，先 reload 再截图');
+    }
+
+    await acquireDebugger(tabId);
+    try {
+        const options = { format: format, fromSurface: true, captureBeyondViewport: false };
+        if (format === 'jpeg') options.quality = quality;
+
+        let shot;
+        try {
+            shot = await chrome.debugger.sendCommand({ tabId: tabId }, 'Page.captureScreenshot', options);
+        } catch (err) {
+            const text = errText(err);
+            // 调试会话被中途断开时重试也没用，直接报清楚
+            if (/not attached|detached|target closed|canceled/i.test(text)) throw err;
+            // 后台标签页偶发首帧未就绪：等一下再截一次
+            await sleep(120);
+            shot = await chrome.debugger.sendCommand({ tabId: tabId }, 'Page.captureScreenshot', options);
+        }
+        if (!shot || !shot.data) throw mkError('E_CAPTURE', '插件未取到图像数据');
+
+        // 视口尺寸取自页面布局指标；取不到再退回标签页尺寸
+        let viewport = { w: tab.width, h: tab.height };
+        try {
+            const metrics = await chrome.debugger.sendCommand({ tabId: tabId }, 'Page.getLayoutMetrics', {});
+            const vp = (metrics && (metrics.cssVisualViewport || metrics.visualViewport)) || null;
+            if (vp && vp.clientWidth && vp.clientHeight) {
+                viewport = { w: Math.round(vp.clientWidth), h: Math.round(vp.clientHeight) };
+            }
+        } catch (e) { /* 忽略，使用兜底尺寸 */ }
+
+        return {
+            image: 'data:image/' + format + ';base64,' + shot.data,
+            viewport: viewport,
+            format: format
+        };
+    } catch (err) {
+        if (err && err.code) throw err;
+        throw mkError('E_CAPTURE', '截图失败：' + errText(err));
+    } finally {
+        await releaseDebugger(tabId);
+    }
+}
+
+// 调试会话被外部断开（用户取消提示条、DevTools 接管、标签页关闭）时清掉引用计数
+try {
+    chrome.debugger.onDetach.addListener((source) => {
+        if (source && source.tabId != null) debuggerRefs.delete(source.tabId);
+    });
+} catch (e) { /* 忽略 */ }
+chrome.tabs.onRemoved.addListener((tabId) => { debuggerRefs.delete(tabId); });
 
 // -------------------------------------------------------------------- 生命周期
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {

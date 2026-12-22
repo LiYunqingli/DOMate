@@ -163,6 +163,34 @@ def main():
     items = (payload or {}).get("data", {}).get("items", [])
     check("dom outline 输出索引列表", code == 0 and items and items[0]["idx"] == 1, payload)
 
+    # ---------------------------------------------------------------- frame 支持
+    code, payload, _ = cli_json("dom", "frames")
+    frames = (payload or {}).get("data", {}).get("frames", [])
+    check("dom frames 列出所有 frame", code == 0 and len(frames) == 2 and frames[1].get("frameId") == 7, payload)
+
+    code, out, _ = cli("dom", "frames")
+    check("dom frames 文本输出含跨域地址", code == 0 and "pay.example.net" in out, out)
+
+    code, payload, _ = cli_json("click", "3", "--frame", "7")
+    params = browser.commands[-1].get("params") or {}
+    check("--frame 透传到命令参数", code == 0 and params.get("frame") == "7", params)
+
+    code, payload, _ = cli_json("dom", "text", "css=h1", "--frame", "pay.example.net")
+    params = browser.commands[-1].get("params") or {}
+    check("--frame 支持 URL 片段", code == 0 and params.get("frame") == "pay.example.net", params)
+
+    code, payload, _ = cli_json("js", "1+1", "--frame", "top")
+    last = browser.commands[-1] if browser.commands else {}
+    check("js 支持 --frame", code == 0 and last.get("action") == "script.inject" and
+          (last.get("params") or {}).get("frame") == "top", last)
+
+    code, payload, _ = cli_json("dom", "text", "css=h1")
+    params = browser.commands[-1].get("params") or {}
+    check("未指定 --frame 时不下发 frame 字段", code == 0 and "frame" not in params, params)
+
+    code, payload, _ = cli_json("dom", "wait", "--text", "支付成功")
+    check("dom wait 正常返回", code == 0 and (payload or {}).get("data", {}).get("found") is True, payload)
+
     # ---------------------------------------------------------------- 脚本
     code, payload, _ = cli_json("js", "document.title")
     check("js 注入返回值", code == 0 and (payload or {}).get("data", {}).get("value") == "示例标题", payload)

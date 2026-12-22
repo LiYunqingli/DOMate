@@ -35,9 +35,14 @@ class Ctx(object):
 
     # ------------------------------------------------------------------ 调用
     def call(self, action, params=None, timeout=None, retry=_UNSET, tab=_UNSET):
+        # 全局 --frame 统一塞进 params.frame，页面侧命令都认这个字段
+        payload = dict(params or {})
+        frame = self.opt("frame", None)
+        if frame not in (None, "") and "frame" not in payload:
+            payload["frame"] = frame
         return self.rpc.call(
             action,
-            params=params or {},
+            params=payload,
             tab=self.tab if tab is _UNSET else tab,
             timeout=timeout,
             retry=None if retry is _UNSET else retry,

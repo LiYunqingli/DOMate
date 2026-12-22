@@ -78,6 +78,27 @@ Start with `dom outline`: it numbers links, buttons and inputs and tags them wit
 Then `click 3` clicks the third one — the shortest path for an AI agent.
 Use `--index 2` to pick a specific match, or suffix `#btn@2`.
 
+### Frames and --frame
+
+Content scripts are injected into every frame (cross-origin iframes and `srcdoc` / `about:blank` included).
+Usually you do not need to think about frames:
+
+- `dom outline` numbers elements across all frames (the table shows a frame column); `click 3` lands in the right frame.
+- Selector commands auto-detect the frame: top page first, then each iframe in order.
+- `dom wait` polls every frame: any hit counts as found; `--gone` requires no frame to match.
+- `act.key` goes to the frame that currently holds focus.
+
+To target a frame explicitly:
+
+```
+python main.py dom frames                            # list frames (frameId / URL / title)
+python main.py click "css=.pay-btn" --frame 12       # by frameId
+python main.py dom text "css=h1" --frame "checkout"  # by URL fragment
+python main.py js "document.title" --frame top       # top frame
+```
+
+`--frame` is a global option accepted by every command.
+
 ## 4. Workflows
 
 Read an unfamiliar page:
@@ -127,7 +148,7 @@ python main.py shot debug.png
 service   serve / stop / status / doctor / config / version / help
 autostart service install|uninstall|status|start|stop|restart
 tabs      tab list|use|current|new|close|activate|title|reload|stop
-read      dom tree|outline|html|text|find|attr|count|info|wait
+read      dom tree|outline|html|text|find|attr|count|info|wait|frames
 interact  click type key hover scroll select check uncheck focus fill
 script    js / eval
 page      page goto back forward reload shot console events
@@ -211,6 +232,7 @@ E_PERM        restricted page (chrome://) — cannot be scripted.
 ## 9. Limitations
 
 - Synthetic events (isTrusted=false); strict anti-bot pages may reject them.
-- Screenshots cover the visible viewport only.
+- Screenshots run silently in the background via CDP: no tab switching, no focus stealing, and they work while the window is minimized. They cover the visible viewport only (no full-page capture). Chrome shows a "started debugging this browser" infobar; tabs with DevTools open cannot be captured.
 - No network interception.
 - Use one browser instance at a time.
+- Sandboxed iframes without `allow-same-origin` may reject injection; fenced frames are unsupported. If a frame is not listed by `dom frames`, it cannot be controlled.

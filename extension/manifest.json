@@ -3,13 +3,14 @@
     "name": "DOMate Bridge",
     "version": "1.0.0",
     "description": "把浏览器交给终端：DOMate 的本地桥接插件，接收终端命令并执行 DOM 读取、点击、输入、脚本注入。",
-    "minimum_chrome_version": "116",
+    "minimum_chrome_version": "119",
     "permissions": [
         "tabs",
         "scripting",
         "storage",
         "alarms",
-        "activeTab"
+        "activeTab",
+        "debugger"
     ],
     "host_permissions": [
         "<all_urls>",
@@ -25,13 +26,15 @@
             "js": ["pagehook.js"],
             "run_at": "document_start",
             "world": "MAIN",
-            "all_frames": false
+            "all_frames": true,
+            "match_origin_as_fallback": true
         },
         {
             "matches": ["<all_urls>"],
             "js": ["engine.js", "content.js"],
             "run_at": "document_start",
-            "all_frames": false
+            "all_frames": true,
+            "match_origin_as_fallback": true
         }
     ],
     "action": {

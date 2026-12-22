@@ -47,6 +47,7 @@ def cmd_outline(ctx):
         ctx.out.warn(ctx.text("msg.outline_empty"))
         return 0
     rows = []
+    multi_frame = any(item.get("frameId") not in (None, 0) for item in items)
     for item in items:
         label = item.get("text") or item.get("name") or item.get("placeholder") \
             or item.get("aria") or item.get("href") or ""
@@ -57,20 +58,56 @@ def cmd_outline(ctx):
             flags.append(ctx.text("flag.hidden"))
         if item.get("checked"):
             flags.append(ctx.text("flag.checked"))
-        rows.append([
+        row = [
             item.get("idx"),
             item.get("tag"),
             item.get("type") or "",
             shared.clip(label, 40),
             ",".join(flags),
-        ])
-    ctx.out.table(
-        [ctx.text("field.idx"), ctx.text("field.tag"), ctx.text("field.type"),
-         ctx.text("field.text"), ctx.text("field.state")],
-        rows, align=["right", "left", "left", "left", "left"],
-    )
+        ]
+        if multi_frame:
+            row.insert(1, item.get("frameId", 0))
+        rows.append(row)
+    headers = [ctx.text("field.idx"), ctx.text("field.tag"), ctx.text("field.type"),
+               ctx.text("field.text"), ctx.text("field.state")]
+    if multi_frame:
+        headers.insert(1, ctx.text("field.frame"))
+    ctx.out.table(headers, rows, align=["right", "left", "left", "left", "left"])
     ctx.out.write("")
     ctx.out.info(ctx.text("msg.outline_hint", count=len(items)))
+    return 0
+
+
+# ---------------------------------------------------------------- frames
+def cmd_frames(ctx):
+    """列出标签页内所有 frame（含跨域 iframe），给 --frame 提供定位依据。"""
+    data = ctx.call("frame.list", {}, timeout=ctx.timeout(3))
+    frames = data.get("frames") or []
+    if ctx.emit(data):
+        return 0
+    if not frames:
+        ctx.out.warn(ctx.text("msg.frames_empty"))
+        return 0
+    rows = []
+    for frame in frames:
+        flags = []
+        if frame.get("top"):
+            flags.append(ctx.text("flag.top"))
+        if frame.get("focus"):
+            flags.append(ctx.text("flag.focus"))
+        rows.append([
+            frame.get("frameId"),
+            shared.clip(frame.get("url") or "", 70),
+            shared.clip(frame.get("title") or "", 40),
+            ",".join(flags),
+        ])
+    ctx.out.table(
+        [ctx.text("field.frame"), ctx.text("field.url"),
+         ctx.text("field.title"), ctx.text("field.flags")],
+        rows, align=["right", "left", "left", "left"],
+    )
+    ctx.out.write("")
+    ctx.out.info(ctx.text("msg.frames_hint", count=len(frames)))
     return 0
 
 
@@ -227,6 +264,8 @@ def register(subparsers, common):
     p = add("outline", cmd_outline, selector_nargs=None)
     p.add_argument("--max", type=int, default=0, help=i18n.t("cmd.dom_outline.opt.max"))
     p.add_argument("--all", action="store_true", help=i18n.t("cmd.dom_outline.opt.all"))
+
+    add("frames", cmd_frames, selector_nargs=None)
 
     add("html", cmd_html)
     add("text", cmd_text)

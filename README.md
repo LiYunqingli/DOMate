@@ -13,6 +13,7 @@
 - **状态标题**：命令执行期间自动把目标标签页标题改成 `[读取中] xxx`、`[操作中] xxx`、`[执行中] xxx`，结束后自动还原。
 - **页面读取**：紧凑 DOM 树、可交互元素清单（带索引）、HTML / 文本 / 属性 / 位置尺寸 / 页面概览。
 - **交互执行**：点击（含双击/右键/强制）、输入（React/Vue 受控组件可用）、按键组合、悬停、滚动、下拉选择、勾选、批量填表。
+- **跨域 iframe**：内容脚本注入所有 frame（含跨域 iframe、`srcdoc` / `about:blank`），`dom outline` 跨帧统一编号，选择器自动定位所在 frame，也可用 `--frame <frameId|URL片段>` 显式指定；`dom frames` 列出全部 frame。
 - **脚本注入**：主世界执行，可读写页面全局变量，返回值为 JSON 可序列化的结果。
 - **可观测**：每条 HTTP 请求、命令分发（含每次重试）、连接生命周期、CLI 调用都写成结构化事件，
   自带一个实时日志看板；同时捕获页面 console 输出与用户事件，支持截图。
@@ -35,7 +36,7 @@ python main.py status
 2. 点「加载已解压的扩展程序」，选择本项目的 `extension` 目录。
 3. 建议把它固定到工具栏，点开可以看到连接状态。
 
-> 需要 Chrome/Edge 116+（MV3 Service Worker 的 WebSocket 保活）。`file://` 页面需要在插件详情里额外打开「允许访问文件网址」。
+> 需要 Chrome/Edge 119+（跨域 iframe 注入依赖 `match_origin_as_fallback`；MV3 WebSocket 保活需 116+）。`file://` 页面需要在插件详情里额外打开「允许访问文件网址」。
 
 ### 3. 验证
 
@@ -80,8 +81,10 @@ python main.py click 3
 ```bash
 python main.py tab list                     # 看有哪些页面
 python main.py tab use 2                    # 选中第 2 个作为默认目标
-python main.py dom outline                  # 列出可交互元素及索引
+python main.py dom outline                  # 列出可交互元素及索引（跨 frame 统一编号）
 python main.py click 3                      # 点第 3 个
+python main.py dom frames                   # 列出页面内所有 frame（含跨域 iframe）
+python main.py click "css=.pay-btn" --frame "checkout"   # 显式操作指定 iframe
 python main.py dom tree --depth 4           # 看结构
 python main.py type "css=#q" "DOMate" --submit
 python main.py js "document.title"
@@ -250,8 +253,9 @@ python tests/test_service.py
 ## 已知限制
 
 - **事件是合成的**：点击/输入通过 `dispatchEvent` 触发，`isTrusted=false`。少数风控严格的站点（银行、部分登录页）会识别并拒绝，这类场景需要 CDP 的真实输入通道（后续版本计划）。
-- **截图只覆盖可视区域**：`chrome.tabs.captureVisibleTab` 的限制，无整页截图。
+- **截图在后台静默执行**：通过 `chrome.debugger` 的 CDP `Page.captureScreenshot` 取图，不切标签页、不抢焦点、不要求窗口在前台或全屏，窗口最小化也能截；只覆盖视口区域，无整页截图。Chrome 会在顶部显示一条「DOMate Bridge 开始调试此浏览器」的提示条；同一标签页开着 DevTools 时会冲突，需先关闭 DevTools。
 - **受限页面不可操作**：`chrome://`、扩展商店等页面禁止注入脚本。
+- **部分 frame 不可注入**：无 `allow-same-origin` 的沙箱 iframe 可能无法注入，fenced frame 不支持；`dom frames` 里看不到的 frame 就是操作不了的。
 - **单浏览器实例**：多个 Chrome 同时连接时按标签页 ID 区分，但 ID 在不同实例间可能重复，建议只连一个。
 
 ## 协议

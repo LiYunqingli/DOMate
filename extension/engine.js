@@ -203,9 +203,10 @@
     function domOutline(params) {
         var all = !!params.all;
         var limit = params.max || 300;
+        // idxStart 用于跨 frame 聚合时续编号，保证整个标签页里索引唯一
+        var idx = Number(params.idxStart) > 0 ? Number(params.idxStart) : 0;
         var candidates = Array.prototype.slice.call(document.querySelectorAll(INTERACTIVE));
         var items = [];
-        var idx = 0;
         for (var i = 0; i < candidates.length && items.length < limit; i++) {
             var el = candidates[i];
             if (SKIP_TAGS[el.tagName]) continue;

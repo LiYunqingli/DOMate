@@ -129,6 +129,27 @@ python main.py dom outline
 python main.py click "css=.item" --index 2
 ```
 
+### 4. iframe 与 --frame
+
+插件会把内容脚本注入页面里的每一个 frame（含跨域 iframe、`srcdoc` / `about:blank`）。
+大多数情况下不需要关心 frame 的存在：
+
+- `dom outline` 跨所有 frame 统一编号，索引表里带 `frame` 列，`click 3` 会直接落到元素所在的 frame。
+- 带选择器的命令自动定位：顶层优先，顶层没有再去各个 iframe 里找。
+- `dom wait` 跨 frame 轮询：任意 frame 命中即算出现，`--gone` 要求所有 frame 都没有。
+- `act.key` 自动发给当前持有焦点的 frame。
+
+需要明确指定或排查时：
+
+```
+python main.py dom frames                          # 列出所有 frame（frameId / URL / 标题）
+python main.py click "css=.pay-btn" --frame 12     # 按 frameId
+python main.py dom text "css=h1" --frame "checkout"  # 按 URL 片段
+python main.py js "document.title" --frame top     # 顶层
+```
+
+所有命令都接受全局参数 `--frame`；不传时按上面的规则自动定位。
+
 ## 四、典型工作流
 
 ### 场景 A：读懂一个陌生页面
@@ -224,7 +245,8 @@ dom find      匹配列表（序号/位置/可见性）
 dom attr      单个属性
 dom count     匹配数量
 dom info      详细信息
-dom wait      等待出现/消失
+dom wait      等待出现/消失（跨 frame）
+dom frames    列出页面内所有 frame（含跨域 iframe）
 ```
 
 交互
@@ -348,6 +370,7 @@ E_PERM          chrome:// 等受限页面，插件无权注入。
 ## 九、限制
 
 - 合成的鼠标/键盘事件 isTrusted=false，强风控站点（银行、部分登录）可能拒绝；这类需要真实输入通道。
-- 截图只有可视区域。
+- 截图在后台静默执行（CDP），不切标签页、不抢焦点，窗口最小化也能截；只有可视区域，没有整页截图。Chrome 会显示「开始调试此浏览器」提示条，开着 DevTools 的标签页无法截图。
 - 不做网络抓包，也不代理流量；需要接口数据请用 js 调 fetch 或走其它工具。
 - 同一时刻建议只连一个浏览器实例。
+- 无 `allow-same-origin` 的沙箱 iframe 可能无法注入，fenced frame 不支持；`dom frames` 里列不出来的 frame 操作不了。

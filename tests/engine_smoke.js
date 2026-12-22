@@ -59,6 +59,12 @@ const sel = (by, value, index) => ({ by, value, index: index === undefined ? nul
     check('dom.outline 默认排除隐藏元素', data.items.every((i) => i.idx > 0), data.items.length);
     check('dom.outline 打上索引属性', window.document.getElementById('btn').getAttribute('data-domate-idx') !== null);
 
+    // 跨 frame 聚合时用 idxStart 续编号，属性也写成全局索引
+    data = await engine.run('dom.outline', { max: 50, all: false, idxStart: 100 });
+    const btnAttr = Number(window.document.getElementById('btn').getAttribute('data-domate-idx'));
+    check('dom.outline idxStart 续编号', data.items.length > 0 && data.items[0].idx === 101 && btnAttr >= 101,
+        { first: data.items[0] && data.items[0].idx, btnAttr: btnAttr });
+
     data = await engine.run('dom.text', { selector: sel('css', '#title') });
     check('dom.text 读取文本', data.text === '商品标题', data);
 

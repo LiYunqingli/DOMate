@@ -91,6 +91,13 @@ class MockBrowser(threading.Thread):
             data = {"text": "示例标题", "length": 4}
         elif action == "dom.outline":
             data = {"items": [{"idx": 1, "tag": "button", "text": "提交", "visible": True}], "count": 1}
+        elif action == "dom.wait":
+            data = {"found": True, "elapsed": 12}
+        elif action == "frame.list":
+            data = {"frames": [
+                {"frameId": 0, "url": "https://example.com/", "title": "首页", "top": True, "focus": True},
+                {"frameId": 7, "url": "https://pay.example.net/checkout", "title": "支付", "top": False, "focus": False},
+            ], "count": 2}
         elif action == "act.click":
             data = {"tag": "button", "text": "提交", "navigated": False}
         elif action == "script.inject":

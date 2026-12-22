@@ -110,6 +110,11 @@ CLI 把选择器表达式解析成统一结构后下发，浏览器端不需要�
 
 `index` 为 null 表示取第一个，2 表示取第 2 个匹配（1 起）。
 
+页面侧动作都支持可选的 `params.frame`：`"top"` / `"0"` 表示顶层，纯数字表示 frameId，
+其它字符串按 frame URL 子串匹配（优先非顶层）。不传时由插件自动定位：
+带选择器的动作发给第一个匹配的 frame，`act.key` 发给持有焦点的 frame，其余默认顶层。
+结果对象里会附带 `frame: { frameId, url }`。
+
 ## 4. 动作一览
 
 ### 标签页（由后台 service worker 处理）
@@ -124,6 +129,7 @@ CLI 把选择器表达式解析成统一结构后下发，浏览器端不需要�
 | `tab.title` | `title` | `{title, tabId}` |
 | `tab.reload` | `hard` | `{url, title, status}` |
 | `tab.stop` | — | `{stopped}` |
+| `frame.list` | — (tabId) | `{frames:[{frameId,url,title,top,focus}], count}` |
 
 ### 导航 / 截图
 
@@ -132,20 +138,20 @@ CLI 把选择器表达式解析成统一结构后下发，浏览器端不需要�
 | `nav.goto` | `url, wait` | `{url, title, status}` |
 | `nav.back` / `nav.forward` | `steps` | `{url, title, status}` |
 | `nav.reload` | `hard` | `{url, title, status}` |
-| `capture.screenshot` | `format(png/jpeg), quality` | `{image:"data:image/png;base64,...", viewport}` |
+| `capture.screenshot` | `format(png/jpeg), quality` | `{image:"data:image/png;base64,...", viewport}`（后台静默，不切标签页/不抢焦点） |
 
 ### 脚本
 
 | action | params | 返回 |
 | --- | --- | --- |
-| `script.inject` | `code, world(MAIN/ISOLATED)` | `{value, type}` |
+| `script.inject` | `code, world(MAIN/ISOLATED), frame` | `{value, type, frame}` |
 
 ### 页面读取（由内容脚本引擎处理）
 
 | action | params | 返回 |
 | --- | --- | --- |
 | `dom.tree` | `selector, depth, maxNodes` | `{text, count, truncated}` |
-| `dom.outline` | `max, all` | `{items:[{idx,tag,type,text,rect,...}], count}` |
+| `dom.outline` | `max, all, frame` | `{items:[{idx,tag,type,text,rect,frameId,frameUrl,...}], count}`（索引跨 frame 连续编号） |
 | `dom.html` | `selector` | `{html, length}` |
 | `dom.text` | `selector` | `{text, length}` |
 | `dom.attr` | `selector, name` | `{name, value, exists}` |
@@ -182,6 +188,7 @@ CLI 把选择器表达式解析成统一结构后下发，浏览器端不需要�
 | `E_TIMEOUT` | 超时 | 3 |
 | `E_SCRIPT` | 页面脚本抛错 | 1 |
 | `E_PERM` | 无权限（受限页面） | 5 |
+| `E_FRAME` | 找不到指定的 frame | 1 |
 | `E_DISABLED` | 配置禁用 | 5 |
 | `E_UNSUPPORTED` | 不支持的动作 | 1 |
 
