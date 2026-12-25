@@ -30,7 +30,7 @@ class Ctx(object):
         return bool(self.opt("json", False))
 
     def spawn(self, args, out=None):
-        """派生一个共享配置/通讯/状态的子上下文（快捷操作逐步执行时用）。"""
+        """派生一个共享配置/通讯/状态的子上下文（函数记忆执行子步骤时用）。"""
         child = Ctx(self.config, self.i18n, out or self.out, args, self.rpc, self.state)
         child.parsers = getattr(self, "parsers", None)
         return child

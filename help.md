@@ -1,15 +1,14 @@
 # 环境
 
-python.exe 所在目录: D:\APP\Python313\python.exe
-main.py 所在目录: D:\Program\repository\DOMate\main.py
+项目根目录下有 `main.py`，终端命令均以 `python main.py` 形式执行（Windows 可用 `python.exe`）。
 
 # 启动前准备
 
-开始使用前第一步就是执行python main.py service install 注册安装服务。
+开始使用前第一步就是执行 `python main.py service install` 注册安装服务。
 
 # 启动前了解工具用法
 
-执行 python main.py help 查看工具帮助信息
+执行 `python main.py help` 查看工具帮助信息。
 
 # 启动完成
 
@@ -39,11 +38,11 @@ main.py 所在目录: D:\Program\repository\DOMate\main.py
 
 ## 1. 操作前先查（必做）
 
-- 调用任何页面命令前，先 `python.exe main.py mem recall <url或域名>`；已 `tab use` 选中标签页时可省略参数：`python.exe main.py mem recall`。
+- 调用任何页面命令前，先 `python main.py mem recall <url或域名>`；已 `tab use` 选中标签页时可省略参数：`python main.py mem recall`。
 - 命中 `fn`：`mem recall` / `mem show` 会给出签名，如 `search_order(kw: string, page?: int = 1) → {count: int}`。直接调用：
-  `python.exe main.py mem call <site>/<name> --arg kw=手机 --arg page=2 --json`
+  `python main.py mem call <site>/<name> --arg kw=手机 --arg page=2 --json`
   参数名就是签名里的名字；值会按类型转换；不确定先 `--dry-run` 看展开后的调用计划；`--args '{"kw":"手机"}'` 一次传多个。
-- 命中 `note`：`python.exe main.py mem show <id>` 读正文。
+- 命中 `note`：`python main.py mem show <id>` 读正文。
 - `mem call` 失败时 `--json` 返回 `error`（带 `step` / `op`）和 `data.steps`（已执行步骤），按报错修记忆或换参数重试。
 
 ## 2. 任务完成后默认写记忆（必做，别省略）
@@ -98,9 +97,9 @@ main.py 所在目录: D:\Program\repository\DOMate\main.py
 ```
 
 ```
-python.exe main.py mem add --site mooc1.chaoxing.com --fn @open_course.json
-python.exe main.py mem call mooc1.chaoxing.com/open_course --arg course_id=123456 --arg course_name=高等数学 --json
-python.exe main.py mem call open_course --arg course_id=123456 --arg course_name=高等数学 --dry-run
+python main.py mem add --site mooc1.chaoxing.com --fn @open_course.json
+python main.py mem call mooc1.chaoxing.com/open_course --arg course_id=123456 --arg course_name=高等数学 --json
+python main.py mem call open_course --arg course_id=123456 --arg course_name=高等数学 --dry-run
 ```
 
 ops 规则（保存时校验，写错会直接报 E_FN 并指出第几步哪个字段）：
@@ -143,13 +142,13 @@ ops 规则（保存时校验，写错会直接报 E_FN 并指出第几步哪个�
 
 ### 站点知识（note）
 
-`python.exe main.py mem add --site example.com --title "订单页结构" --doc "表格在 #orders，导出按钮 text=导出" --tags 订单,选择器`
+`python main.py mem add --site example.com --title "订单页结构" --doc "表格在 #orders，导出按钮 text=导出" --tags 订单,选择器`
 
 ### 管理
 
 - 修改 / 启停 / 删除：`mem update <ref> --doc ... / --fn @f.json / --disable / --enable`、`mem delete <ref>`；查看全部 `mem list --all`；看详情 `mem show <site/name>`。
 - `ref` 可以写 `site/name`、函数名（同名唯一时）、ID（可前缀）或标题。
-- 可视化网页：`python.exe main.py mem serve --open`（默认 http://127.0.0.1:8900/，可筛选、搜索、新建、编辑、删除）；记忆文件在 `~/.domate/memories.json`。
+- 可视化网页：`python main.py mem serve --open`（默认 http://127.0.0.1:8900/，可筛选、搜索、新建、编辑、删除）；记忆文件在 `~/.domate/memories.json`。
 
 # 注意
 

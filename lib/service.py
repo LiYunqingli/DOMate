@@ -1,19 +1,13 @@
 # -*- coding: utf-8 -*-
 """把本地服务装成「一直在后台跑」的系统服务。
 
-为什么不满足于「命令顺手拉起」：顺手拉起的是 CLI 的子进程，终端被强杀、
-调用方被回收、甚至换个目录都可能把它带走；冷启动还要重新和插件握手。
-装成系统级自启后，服务在登录时就起来了，命令只管连，不需要“发起连接”。
-
 三套平台机制：
-- Windows  「启动」文件夹里的 VBS，登录时静默拉起 pythonw（不依赖 schtasks，
-  很多环境把它拉黑；纯文件写入，也不需要管理员权限）
+- Windows  「启动」文件夹里的 VBS，登录时静默拉起 pythonw（不依赖 schtasks，无需管理员权限）
 - Linux    systemd --user 单元，Restart=always
 - macOS    launchd LaunchAgent，KeepAlive
 
-设计上把「要做的事」和「真的去做」分开：plan() 只产出纯数据（文件路径、
-文件内容、命令序列），install() 才落盘/执行。这样 --dry-run 和单元测试
-都不会碰系统。
+plan() 只产出纯数据（路径、内容、命令序列），install() 才落盘/执行，
+因此 --dry-run 和单元测试都不会碰系统。
 """
 
 import os

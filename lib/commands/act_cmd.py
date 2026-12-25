@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """交互类命令：点击、输入、按键、悬停、滚动、选择、勾选、聚焦、批量填表。
 
-注意：事件由脚本派发，isTrusted=false。绝大多数站点可正常工作，
-强校验（银行/风控类）站点需要配合真实的 CDP 输入通道，见 docs 说明。
+事件由脚本派发，isTrusted=false；强校验站点需要真实输入通道。
 """
 
 from ..errors import DomateError

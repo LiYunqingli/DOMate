@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
     <meta charset="utf-8">
-    <title>DOMate 状态</title>
+    <title data-i18n="popupTitle">DOMate 状态</title>
     <style>
         :root { color-scheme: dark light; }
         body {
@@ -27,13 +27,13 @@
 </head>
 <body>
     <h1><span class="dot" id="dot"></span> DOMate Bridge</h1>
-    <div class="row"><span class="k">本地服务</span><span class="v" id="server">-</span></div>
-    <div class="row"><span class="k">连接状态</span><span class="v" id="state">检测中…</span></div>
-    <div class="row"><span class="k">客户端 ID</span><span class="v" id="cid">-</span></div>
-    <div class="row"><span class="k">版本</span><span class="v" id="ver">-</span></div>
+    <div class="row"><span class="k" data-i18n="popupServer">本地服务</span><span class="v" id="server">-</span></div>
+    <div class="row"><span class="k" data-i18n="popupStatus">连接状态</span><span class="v" id="state" data-i18n="popupChecking">检测中…</span></div>
+    <div class="row"><span class="k" data-i18n="popupClientId">客户端 ID</span><span class="v" id="cid">-</span></div>
+    <div class="row"><span class="k" data-i18n="popupVersion">版本</span><span class="v" id="ver">-</span></div>
     <div class="hint" id="hint"></div>
-    <button id="reconnect">重新连接</button>
-    <button id="options" class="ghost">连接设置</button>
+    <button id="reconnect" data-i18n="popupReconnect">重新连接</button>
+    <button id="options" class="ghost" data-i18n="popupOptions">连接设置</button>
     <script src="popup.js"></script>
 </body>
 </html>

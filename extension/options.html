@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
     <meta charset="utf-8">
-    <title>DOMate 连接设置</title>
+    <title data-i18n="optionsTitle">DOMate 连接设置</title>
     <style>
         :root { color-scheme: dark light; }
         body {
@@ -37,33 +37,32 @@
 </head>
 <body>
     <div class="card">
-        <h1>DOMate 连接设置</h1>
-        <p class="sub">插件通过本地 WebSocket 与终端工具通讯，默认 127.0.0.1:8765。</p>
+        <h1 data-i18n="optionsTitle">DOMate 连接设置</h1>
+        <p class="sub" data-i18n="optionsSub">插件通过本地 WebSocket 与终端工具通讯，默认 127.0.0.1:8765。</p>
 
         <div class="grid">
             <div>
-                <label>主机</label>
+                <label data-i18n="optionsHost">主机</label>
                 <input id="host" placeholder="127.0.0.1">
             </div>
             <div>
-                <label>端口</label>
+                <label data-i18n="optionsPort">端口</label>
                 <input id="port" placeholder="8765">
             </div>
         </div>
 
-        <label>访问令牌（可选，需与 config.json 的 server.token 一致）</label>
-        <input id="token" placeholder="留空表示不校验">
+        <label data-i18n="optionsToken">访问令牌（可选，需与 config.json 的 server.token 一致）</label>
+        <input id="token" data-i18n-placeholder="optionsTokenPlaceholder" placeholder="留空表示不校验">
 
         <div class="actions">
-            <button id="save">保存并重连</button>
-            <button id="reset" class="ghost">恢复默认</button>
+            <button id="save" data-i18n="optionsSave">保存并重连</button>
+            <button id="reset" class="ghost" data-i18n="optionsReset">恢复默认</button>
             <span id="msg"></span>
         </div>
 
         <div class="note">
-            提示：修改端口后需要同步修改 <code>config.json</code> 的 <code>server.port</code>，
-            或执行 <code>python main.py serve --port 8790</code>。<br>
-            如果页面提示「无法在该页面注入脚本」，说明当前是 <code>chrome://</code> 等受限页面，属于正常限制。
+            <span data-i18n="optionsNote1">提示：修改端口后需要同步修改 config.json 的 server.port，或执行 python main.py serve --port 8790。</span><br>
+            <span data-i18n="optionsNote2">如果页面提示「无法在该页面注入脚本」，说明当前是 chrome:// 等受限页面，属于正常限制。</span>
         </div>
     </div>
     <script src="options.js"></script>

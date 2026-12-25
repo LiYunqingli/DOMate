@@ -71,9 +71,9 @@ python main.py up --force    # 改过 config.json 后重启服务再等
 
 `up` 会打印耗时；服务已经就绪时几乎立即返回。日常单条命令不需要它。
 
-如果要让服务长期常驻（比如当作后台能力给别的程序调用），用系统服务托管
-`python main.py serve`：Linux 写 systemd user unit，Windows 用「任务计划程序」登录时启动。
-不过即使不做，任何一条命令都会自动把服务拉起来，只是那条命令要多花零点几秒。
+如果要让服务长期常驻（比如当作后台能力给别的程序调用），用 `service install` 托管：
+Windows 写「启动」文件夹的 VBS（登录时用 pythonw 静默启动），Linux 写 systemd user unit，
+macOS 写 launchd LaunchAgent。不过即使不做，任何一条命令都会自动把服务拉起来，只是那条命令要多花零点几秒。
 
 ## 三、核心概念
 
@@ -480,24 +480,41 @@ HTTP 状态码、实时日志流、可加载更多的全量事件表、失败明
 config.json 常用项：
 
 ```
-language              终端语言 zh-CN / en-US
-server.port           服务端口，默认 8765
-server.token          访问令牌，非空时插件需填同样的值
-server.auto_start     命令执行时是否自动拉起服务
-server.log_level      日志级别 debug / info / warn / error
-server.log_json       结构化日志路径，默认 logs/domate.jsonl
-server.log_max_mb     单个日志文件超过多少 MB 轮转
-dashboard.port        看板端口，默认 8899
-dashboard.window      看板内存窗口条数
-memory.file           记忆文件路径，默认 ~/.domate/memories.json
-memory.web_host       记忆管理网页监听地址，默认 127.0.0.1
-memory.web_port       记忆管理网页端口，默认 8900
-command.timeout       默认命令超时（秒）
-command.retry         超时重试次数（读命令幂等，写命令建议设 0）
-tab.status_title      是否在标题栏显示「读取中/操作中/执行中」
-security.allow_js     false 时禁用 js/eval
-security.allow_nav    false 时禁用 goto/back/forward
-output.max_text       终端单次输出的文本上限
+language                终端语言 zh-CN / en-US
+server.host             服务监听地址，默认 127.0.0.1
+server.port             服务端口，默认 8765
+server.token            访问令牌，非空时插件需填同样的值
+server.auto_start       命令执行时是否自动拉起服务
+server.poll_timeout     长轮询超时（秒），默认 25
+server.idle_exit_minutes 空闲多少分钟后自动退出，0 = 永不退出
+server.keepalive_seconds 服务端保活间隔（秒），默认 15，应小于 30
+server.silence_seconds  多久收不到任何字节判定连接僵死，0 = 自动
+server.log_level        日志级别 debug / info / warn / error
+server.log_file         文本日志路径，默认 logs/domate.log
+server.log_json         结构化日志路径，默认 logs/domate.jsonl
+server.log_max_mb       单个日志文件超过多少 MB 轮转
+server.log_keep         轮转保留几份旧档
+dashboard.host          日志看板监听地址，默认 127.0.0.1
+dashboard.port          看板端口，默认 8899
+dashboard.window        看板内存窗口条数
+command.timeout         默认命令超时（秒）
+command.retry           超时重试次数（读命令幂等，写命令默认 0）
+command.default_wait    dom wait 的默认等待秒数
+command.connect_wait    插件重连宽限期（秒）
+tab.status_title        是否在标题栏显示「读取中/操作中/执行中」
+tab.title_flash_ms      操作结束后状态标题停留时间（毫秒）
+tab.default_width/height 新建窗口默认尺寸
+output.color            颜色 auto / always / never
+output.format           默认输出格式，默认 text
+output.max_text         终端单次输出的文本上限
+output.max_nodes        dom tree 默认节点上限
+security.allow_js       false 时禁用 js/eval
+security.allow_nav      false 时禁用 goto/back/forward
+security.allow_file     false 时禁止 @文件 参数读取
+screenshot.dir          截图默认保存目录
+memory.file             记忆文件路径，默认 ~/.domate/memories.json
+memory.web_host         记忆管理网页监听地址，默认 127.0.0.1
+memory.web_port         记忆管理网页端口，默认 8900
 ```
 
 改配置用命令，避免手抖改坏 JSON：
@@ -518,9 +535,17 @@ E_PORT          端口冲突。`python main.py serve --port 8790`，或改 confi
 E_ELEMENT       元素不存在或不可见。用 `dom find` 确认，必要时 --force。
 E_TIMEOUT       页面卡住。放大 `--timeout`，或 `tab stop` 中断加载。
 E_PERM          chrome:// 等受限页面，插件无权注入。
-E_MEMORY        记忆文件损坏、参数校验失败或快捷操作步骤不合法；看错误信息修正，`mem path` 可定位文件。
-E_MEMORY_NOT_FOUND  找不到对应 ID/标题的记忆；用 `mem list --all` 查可用 ID。
+E_MEMORY        记忆文件损坏、字段或函数定义不合法；看错误信息修正，`mem path` 可定位文件。
+E_MEMORY_NOT_FOUND  找不到对应 ID/名称/标题的记忆；用 `mem list --all` 查可用 ID。
 E_MEMORY_EXISTS 同一站点已有同名记忆；改用 `mem update <id>` 修改。
+E_FN            函数定义或返回值不符合声明。
+E_FN_ARGS       缺少、未知或类型不符的调用参数（退出码 2）；`mem show <ref>` 看签名。
+E_FN_VAR        运行时引用了未定义的 ${...} 变量。
+E_FN_EXPECT     expect 断言超时。
+E_FN_CALL       递归调用或调用深度超过 8。
+E_CAPTURE       截图失败：页面被 DevTools 占用、标签页休眠等。
+E_CONFIG / E_LANG  config.json 或语言包有误，检查文件内容。
+E_SELECTOR / E_FRAME  选择器语法错误或找不到指定 frame。
 中文乱码        控制台编码不是 UTF-8；main.py 已强制 UTF-8，若仍异常请换 Windows Terminal。
 插件报「无法在该页面注入脚本」  正常限制，换个普通网页即可。
 

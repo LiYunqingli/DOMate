@@ -19,8 +19,3 @@ def clip(text, width):
     if width <= 0 or len(text) <= width:
         return text
     return text[: max(0, width - 1)] + "…"
-
-
-def flatten_tree(lines, prefix="  "):
-    """给树形文本加缩进前缀（引擎已带缩进时直接用）。"""
-    return "\n".join(prefix + line for line in str(lines).splitlines())

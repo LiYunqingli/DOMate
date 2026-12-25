@@ -1,13 +1,8 @@
 # -*- coding: utf-8 -*-
 """极简 WebSocket 服务端实现（RFC 6455 子集，零第三方依赖）。
 
-只实现本项目需要的能力：
-- 握手（Sec-WebSocket-Accept 校验）
-- 文本帧收发、分片重组、ping/pong、close
-- 支持 64 位长度（截图 base64 会超过 64KB）
-
-为什么不直接用 websockets/wsproto：项目要求跨平台开箱即用，
-不想让使用者先 pip 装依赖，所以这里用标准库 socket 自己实现。
+只实现项目需要的能力：握手、文本帧收发、分片重组、ping/pong、close，
+以及 64 位长度（截图 base64 会超过 64KB）。
 """
 
 import base64

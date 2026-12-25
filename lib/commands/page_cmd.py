@@ -91,7 +91,7 @@ def cmd_shot(ctx):
     if not image.startswith("data:image"):
         raise DomateError("E_CAPTURE", message="插件未返回图像数据")
 
-    header, _, payload = image.partition(",")
+    _, _, payload = image.partition(",")
     raw = base64.b64decode(payload)
 
     path = ctx.opt("path")

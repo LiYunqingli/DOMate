@@ -1,5 +1,3 @@
-# write by LiYunqingli(LiHuarong) at 2026-11-24
-# an agent tool for communicating with DOM
 """DOMate 入口：终端控制浏览器。
 
     python main.py tab list
@@ -10,7 +8,7 @@
 import os
 import sys
 
-# 保证以 `python main.py` 或 `python -m domate` 运行时都能找到 lib
+# 把项目根目录加入 sys.path，保证从任意目录运行都能导入 lib
 ROOT = os.path.dirname(os.path.abspath(__file__))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)

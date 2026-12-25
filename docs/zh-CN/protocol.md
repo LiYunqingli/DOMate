@@ -144,7 +144,8 @@ CLI 把选择器表达式解析成统一结构后下发，浏览器端不需要�
 
 | action | params | 返回 |
 | --- | --- | --- |
-| `script.inject` | `code, world(MAIN/ISOLATED), frame` | `{value, type, frame}` |
+| `script.inject` | `code, world(MAIN/ISOLATED), frame, timeout` | `{value, type, frame}` |
+| `script.eval` | 同 `script.inject`，额外支持 `wrap` | `{value, type, frame}` |
 
 ### 页面读取（由内容脚本引擎处理）
 
@@ -160,6 +161,7 @@ CLI 把选择器表达式解析成统一结构后下发，浏览器端不需要�
 | `dom.info` | `selector` | `{tag, id, classes, rect, styles, attrs, ...}` |
 | `dom.wait` | `selector, text, gone, timeout` | `{found, elapsed}` |
 | `page.info` | — | `{url, title, viewport, scroll, links, forms, ...}` |
+| `page.stop` | — (tabId) | `{stopped}`（由后台直接调用 `chrome.tabs`） |
 | `log.console` | `limit, clear` | `{entries:[{level,text,t}], total}` |
 | `log.events` | `limit, clear` | `{entries:[{t,type,target,value}], total}` |
 
@@ -182,15 +184,24 @@ CLI 把选择器表达式解析成统一结构后下发，浏览器端不需要�
 | code | 含义 | 终端退出码 |
 | --- | --- | --- |
 | `E_NO_BROWSER` | 没有可用客户端 | 4 |
+| `E_BROWSER_GONE` | 发送时连接已断开 | 4 |
 | `E_NO_TAB` | 标签页不存在 | 1 |
 | `E_ELEMENT` | 元素不存在/不可见 | 1 |
 | `E_SELECTOR` | 选择器语法错误 | 2 |
 | `E_TIMEOUT` | 超时 | 3 |
 | `E_SCRIPT` | 页面脚本抛错 | 1 |
 | `E_PERM` | 无权限（受限页面） | 5 |
+| `E_CAPTURE` | 截图失败 | 1 |
 | `E_FRAME` | 找不到指定的 frame | 1 |
+| `E_NO_CONTENT` | 页面无响应或内容脚本未注入 | 1 |
+| `E_ENGINE` | 页面引擎未加载 | 1 |
 | `E_DISABLED` | 配置禁用 | 5 |
 | `E_UNSUPPORTED` | 不支持的动作 | 1 |
+| `E_PROTOCOL` | WebSocket 握手/消息格式错误 | 2 |
+| `E_REQUEST` | 请求体格式错误 | 2 |
+| `E_INTERNAL` | 服务端内部错误 | 1 |
+
+记忆与函数相关错误（`E_MEMORY*`、`E_FN*`）由 CLI 侧直接返回，不经过浏览器协议。
 
 ## 6. 写一个最小客户端（Python 示例）
 

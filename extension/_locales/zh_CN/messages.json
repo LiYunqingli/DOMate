@@ -1,0 +1,92 @@
+{
+    "extName": {
+        "message": "DOMate Bridge"
+    },
+    "extDesc": {
+        "message": "把浏览器交给终端：DOMate 的本地桥接插件，接收终端命令并执行 DOM 读取、点击、输入、脚本注入。"
+    },
+    "badgeConnected": {
+        "message": "DOMate 已连接"
+    },
+    "badgeDisconnected": {
+        "message": "DOMate 未连接（点击查看设置）"
+    },
+    "popupTitle": {
+        "message": "DOMate 状态"
+    },
+    "popupServer": {
+        "message": "本地服务"
+    },
+    "popupStatus": {
+        "message": "连接状态"
+    },
+    "popupClientId": {
+        "message": "客户端 ID"
+    },
+    "popupVersion": {
+        "message": "版本"
+    },
+    "popupChecking": {
+        "message": "检测中…"
+    },
+    "popupConnected": {
+        "message": "已连接"
+    },
+    "popupDisconnected": {
+        "message": "未连接"
+    },
+    "popupConnecting": {
+        "message": "连接中…"
+    },
+    "popupHintConnected": {
+        "message": "终端里执行：python main.py tab list"
+    },
+    "popupHintDisconnected": {
+        "message": "先启动本地服务：python main.py serve，然后点重新连接"
+    },
+    "popupReconnect": {
+        "message": "重新连接"
+    },
+    "popupOptions": {
+        "message": "连接设置"
+    },
+    "optionsTitle": {
+        "message": "DOMate 连接设置"
+    },
+    "optionsSub": {
+        "message": "插件通过本地 WebSocket 与终端工具通讯，默认 127.0.0.1:8765。"
+    },
+    "optionsHost": {
+        "message": "主机"
+    },
+    "optionsPort": {
+        "message": "端口"
+    },
+    "optionsToken": {
+        "message": "访问令牌（可选，需与 config.json 的 server.token 一致）"
+    },
+    "optionsTokenPlaceholder": {
+        "message": "留空表示不校验"
+    },
+    "optionsSave": {
+        "message": "保存并重连"
+    },
+    "optionsReset": {
+        "message": "恢复默认"
+    },
+    "optionsInvalidPort": {
+        "message": "端口不合法"
+    },
+    "optionsSaved": {
+        "message": "已保存，正在重连…"
+    },
+    "optionsResetDone": {
+        "message": "已恢复默认"
+    },
+    "optionsNote1": {
+        "message": "提示：修改端口后需要同步修改 config.json 的 server.port，或执行 python main.py serve --port 8790。"
+    },
+    "optionsNote2": {
+        "message": "如果页面提示「无法在该页面注入脚本」，说明当前是 chrome:// 等受限页面，属于正常限制。"
+    }
+}

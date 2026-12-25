@@ -43,10 +43,7 @@ MAX_IDLE_PINGS = 4
 
 
 class _Logger(object):
-    """兼容层：老代码只用到 info/warn/error，这里转成结构化事件。
-
-    真正的写盘在 lib/logbook.py：一条 JSON（分析用）+ 一行文本（人看）。
-    """
+    """日志兼容层：把 info/warn/error 转成结构化事件，实际写盘在 logbook.py。"""
 
     def __init__(self, book):
         self.book = book
@@ -88,7 +85,7 @@ class DomateServer(ThreadingHTTPServer):
         self.log = logger
         self.token = token or ""
         self.keepalive = PING_INTERVAL
-        # 多久收不到任何字节就判定链路已死。取保活间隔的 3 倍且不低于 30 秒，
+        # 多久收不到任何字节就判定链路已死。默认取保活间隔的 4 倍且不低于 30 秒，
         # 给 MV3 节流留足余量；配置里可显式覆盖。
         self.silence_timeout = PING_INTERVAL * MAX_IDLE_PINGS
         self.started_at = time.time()

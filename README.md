@@ -1,27 +1,46 @@
 # DOMate
 
-用终端控制浏览器的 AI 工具。一个 Python CLI + 一个 Chrome/Edge 插件，通过本地 WebSocket 通讯：
-命令行读取页面结构、点按钮、填表单、注入 JS，输出既可以给人看，也能 `--json` 交给程序/AI 解析。
+[简体中文](README.md) | [English](README.en-US.md) · [使用指南](docs/zh-CN/guide.md) · [通讯协议](docs/zh-CN/protocol.md)
+
+[![Python 3.8+](https://img.shields.io/badge/python-3.8%2B-blue.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)](#安装)
+
+用终端控制浏览器的 AI 工具：一个 Python CLI + 一个 Chrome/Edge 插件，通过本地 WebSocket 通讯。
+命令行读取页面结构、点按钮、填表单、注入 JS，输出既可以给人看，也能用 `--json` 交给程序/AI 解析。
 
 ```
-终端 (python main.py)  ──HTTP──▶  本地服务 127.0.0.1:8765  ──WebSocket──▶  浏览器插件  ──▶  页面
+终端 (python main.py) ──HTTP──▶ 本地服务 127.0.0.1:8765 ──WebSocket──▶ 浏览器插件 ──▶ 页面
 ```
+
+## 目录
+
+- [特性](#特性)
+- [安装](#安装)
+- [快速上手](#快速上手)
+- [连接保持](#连接保持)
+- [日志与看板](#日志与看板)
+- [选择器](#选择器)
+- [输出与退出码](#输出与退出码)
+- [配置](#配置)
+- [项目结构](#项目结构)
+- [测试](#测试)
+- [已知限制](#已知限制)
+- [参与贡献](#参与贡献)
+- [License](#license)
 
 ## 特性
 
-- **标签页管理**：列出 / 选中 / 新建 / 关闭 / 激活 / 改标题 / 刷新，支持按 ID、序号、标题片段定位。
-- **状态标题**：命令执行期间自动把目标标签页标题改成 `[读取中] xxx`、`[操作中] xxx`、`[执行中] xxx`，结束后自动还原。
-- **页面读取**：紧凑 DOM 树、可交互元素清单（带索引）、HTML / 文本 / 属性 / 位置尺寸 / 页面概览。
-- **交互执行**：点击（含双击/右键/强制）、输入（React/Vue 受控组件可用）、按键组合、悬停、滚动、下拉选择、勾选、批量填表。
-- **跨域 iframe**：内容脚本注入所有 frame（含跨域 iframe、`srcdoc` / `about:blank`），`dom outline` 跨帧统一编号，选择器自动定位所在 frame，也可用 `--frame <frameId|URL片段>` 显式指定；`dom frames` 列出全部 frame。
+- **标签页管理**：列出、选中、新建、关闭、激活、改标题、刷新，支持按 ID、序号、标题片段定位。
+- **状态标题**：可把目标标签页标题临时改成 `[读取中] xxx`、`[操作中] xxx`、`[执行中] xxx`，结束后自动还原；由 `tab.status_title` 控制。
+- **页面读取**：紧凑 DOM 树、可交互元素清单（带索引）、HTML、文本、属性、位置尺寸、页面概览。
+- **交互执行**：点击（含双击、右键、强制）、输入（React/Vue 受控组件可用）、按键组合、悬停、滚动、下拉选择、勾选、批量填表。
+- **跨域 iframe**：内容脚本注入所有 frame（含跨域 iframe、`srcdoc`、`about:blank`），`dom outline` 跨帧统一编号，选择器自动定位所在 frame，也可用 `--frame <frameId|URL片段>` 显式指定；`dom frames` 列出全部 frame。
 - **脚本注入**：主世界执行，可读写页面全局变量，返回值为 JSON 可序列化的结果。
-- **可观测**：每条 HTTP 请求、命令分发（含每次重试）、连接生命周期、CLI 调用都写成结构化事件，
-  自带一个实时日志看板；同时捕获页面 console 输出与用户事件，支持截图。
-- **网站记忆**：按站点保存两类记忆：`fn` 函数记忆（函数名 + 参数/返回值签名 + 结构化 `ops` 操作体，`mem call` 带 `--arg 名称=值` 调用并返回 JSON 结果与逐步 trace）、`note` 站点知识（页面结构/选择器/注意事项）；
-  操作前 `mem recall <url|域名>` 召回，任务完成后默认主动沉淀（跑通一次即存，只有纯一次性查询不存；`recall` 无结果也会提示补记忆）。
-  自带 `mem serve` 可视化网页管理（筛选/搜索/查看签名与操作体/新建/编辑/删除）。
-- **多语言**：终端文案、帮助文档全部走语言包，内置 `zh-CN` / `en-US`。
-- **零第三方依赖**：只用 Python 标准库（含自己实现的极简 WebSocket 服务端），Windows / Linux / macOS 通用。
+- **可观测**：每条 HTTP 请求、命令分发（含每次重试）、连接生命周期、CLI 调用都写成结构化事件，自带实时日志看板；同时捕获页面 console 输出与用户事件，支持后台静默截图。
+- **网站记忆**：按站点保存两类记忆：`fn` 函数记忆（函数名 + 参数/返回值签名 + 结构化 `ops` 操作体，`mem call` 带 `--arg 名称=值` 调用并返回 JSON 结果与逐步 trace）、`note` 站点知识（页面结构/选择器/注意事项）；操作前 `mem recall <url|域名>` 召回，任务完成后默认主动沉淀；自带 `mem serve` 可视化管理网页。
+- **多语言**：终端文案、帮助文档、内置指南支持 `zh-CN` / `en-US`；插件弹窗、设置页与提示通过 `chrome.i18n` 本地化。
+- **零第三方依赖**：Python 侧只用标准库（含自己实现的极简 WebSocket 服务端），Windows / Linux / macOS 通用。
 
 ## 安装
 
@@ -37,9 +56,10 @@ python main.py status
 
 1. Chrome / Edge 打开 `chrome://extensions`，右上角开启「开发者模式」。
 2. 点「加载已解压的扩展程序」，选择本项目的 `extension` 目录。
-3. 建议把它固定到工具栏，点开可以看到连接状态。
+3. 建议固定到工具栏，点开可以看到连接状态。
 
-> 需要 Chrome/Edge 119+（跨域 iframe 注入依赖 `match_origin_as_fallback`；MV3 WebSocket 保活需 116+）。`file://` 页面需要在插件详情里额外打开「允许访问文件网址」。
+> 需要 Chrome/Edge 119+（跨域 iframe 注入依赖 `match_origin_as_fallback`；MV3 WebSocket 保活需 116+）。
+> `file://` 页面需要在插件详情里额外打开「允许访问文件网址」。
 
 ### 3. 验证
 
@@ -51,8 +71,7 @@ python main.py tab list
 
 ### 4. 装成常驻后台服务（推荐）
 
-服务本身就是一个常驻进程，和浏览器插件之间是一条长连接。不装也能用——命令发现服务没起会顺手拉起一个脱离终端
-的进程；但「顺手拉起」有个前提：得有人执行命令。装成系统级自启后，登录就起来了，谁都不用管。
+命令发现服务没起会顺手拉起一个脱离终端的进程；装成系统级自启后，登录即启动，不用等命令触发。
 
 ```bash
 python main.py service install      # 注册 + 立即启动
@@ -60,8 +79,6 @@ python main.py service status       # 注册状态 / 是否在跑 / 插件是否
 python main.py service stop         # 停掉
 python main.py service uninstall    # 取消自启并移除配置
 ```
-
-各平台落点：
 
 | 平台 | 机制 | 位置 |
 | --- | --- | --- |
@@ -71,13 +88,6 @@ python main.py service uninstall    # 取消自启并移除配置
 
 `service install --dry-run` 只打印将要做什么，不动系统。Linux 上如果希望退出登录后服务也活着，
 再执行一次 `loginctl enable-linger $USER`。
-
-装好之后，日常只剩命令本身：
-
-```bash
-python main.py tab list
-python main.py click 3
-```
 
 ## 快速上手
 
@@ -104,7 +114,7 @@ python main.py mem serve --open
 ```
 
 `python main.py help` 看命令总览，`python main.py help click` 看单命令详细说明，
-`python main.py help --guide` 看完整使用文档。
+`python main.py help --guide` 看完整使用文档。更详细的内容见 [docs/zh-CN/guide.md](docs/zh-CN/guide.md)。
 
 ## 连接保持
 
@@ -115,8 +125,7 @@ python main.py mem serve --open
   线程的 30 秒空闲计时，心跳不断就不会被回收。
 - **快速重连**：断线后 250ms 起重试、最多 800ms 一次，持续 15 秒；服务一恢复立刻连上，
   之后才退到 1–5 秒。
-- **命令侧宽限**：命令落在断线空窗里不会立刻报错，会最多等 `command.connect_wait`（默认 3.5 秒）
-  把重连接住。
+- **命令侧宽限**：命令落在断线空窗里不会立刻报错，会最多等 `command.connect_wait`（默认 3.5 秒）把重连接住。
 - **事件补连**：切标签、切窗口、增删标签页都会顺便补连一次。
 - `python main.py up` 可显式预热，`python main.py status` 能看到重连次数与上次断开时间。
 
@@ -174,34 +183,38 @@ $ python main.py dom text "css=h1" --json
 | 退出码 | 含义 |
 | --- | --- |
 | 0 | 成功 |
-| 1 | 没找到元素 / 空结果 |
-| 2 | 参数错误 / 服务未启动 |
+| 1 | 没找到元素 / 空结果 / 运行期错误 |
+| 2 | 参数错误 / 服务未启动 / 配置或记忆文件错误 |
 | 3 | 超时 |
 | 4 | 插件未连接 |
-| 5 | 配置禁用 |
+| 5 | 配置禁用 / 权限不足 |
 
 ## 配置
 
-`config.json`（命令行参数优先级更高）：
+配置文件是仓库根目录的 `config.json`，完整字段说明见 [docs/zh-CN/guide.md#七配置](docs/zh-CN/guide.md#七配置)。
+常用项：
 
 ```json
 {
     "language": "zh-CN",
     "server": { "host": "127.0.0.1", "port": 8765, "token": "", "auto_start": true,
                 "keepalive_seconds": 15, "silence_seconds": 0 },
-    "command": { "timeout": 30, "retry": 1, "connect_wait": 3.5 },
-    "tab": { "status_title": true, "title_flash_ms": 600 },
-    "security": { "allow_js": true, "allow_nav": true },
+    "command": { "timeout": 30, "retry": 1, "default_wait": 8, "connect_wait": 3.5 },
+    "tab": { "status_title": false },
+    "security": { "allow_js": true, "allow_nav": true, "allow_file": true },
     "memory": { "file": "~/.domate/memories.json", "web_host": "127.0.0.1", "web_port": 8900 }
 }
 ```
 
-- `server.token`：非空时，RPC 与 WebSocket 都必须带同一 token（插件设置页填）。防止本机其它程序驱动你的浏览器。
-- `memory.file`：站点记忆文件位置，默认在用户目录 `~/.domate/memories.json`（不污染仓库）；`memory.web_port` 是 `mem serve` 可视化网页端口。
+- `server.token`：非空时，RPC 与 WebSocket 都必须带同一 token（插件设置页填），防止本机其它程序驱动浏览器。
+- `memory.file`：站点记忆文件位置，默认 `~/.domate/memories.json`（不污染仓库）；`memory.web_port` 是 `mem serve` 端口。
 - `server.keepalive_seconds`：服务端保活间隔，必须小于 30 秒才能阻止浏览器回收插件后台线程。
-- `server.silence_seconds`：多久收不到插件的任何字节就判定连接僵死并断开，0 = 自动（保活间隔的 4 倍且不低于 30 秒）。别设太小，否则被浏览器节流的插件会被误杀。
+- `server.silence_seconds`：多久收不到插件的任何字节就判定连接僵死并断开，0 = 自动（保活间隔的 4 倍且不低于 30 秒）。
 - `command.connect_wait`：命令等待插件重连的宽限期，设 0 可让命令在插件离线时立刻失败。
-- `security.allow_js/allow_nav`：设为 false 可直接禁用脚本注入/导航，适合把工具交给不可信调用方时使用。
+- `security.allow_js/allow_nav/allow_file`：设为 false 可禁用脚本注入、导航、`@文件` 参数。
+- `tab.status_title`：仓库默认关闭；开启后在标签页标题显示命令状态。
+
+修改配置可用 `python main.py config set <key> <value>` / `config get` / `config list` / `config reset`。
 
 ## 项目结构
 
@@ -210,10 +223,19 @@ main.py                 入口
 config.json             配置
 lib/
   cli.py                参数解析与分发
+  config.py             配置读写与默认值
+  context.py            命令执行上下文
+  errors.py             错误码与多语言消息
+  i18n.py               语言包加载
+  output.py             终端输出（颜色/表格/JSON）
+  selector.py           选择器语法解析
+  ws.py                 极简 WebSocket 服务端
   daemon.py             HTTP + WebSocket 本地服务
-  ws.py                 极简 WebSocket 服务端实现
   hub.py                客户端注册表 / 命令路由 / 结果等待
   rpc.py                CLI 侧通讯与自动拉起后台服务
+  service.py            开机自启服务注册（Startup VBS / systemd / launchd）
+  logbook.py            结构化日志（JSONL + 文本镜像 + 轮转）
+  helpdoc.py            帮助文档渲染
   memory.py             站点记忆存储（v2 函数/知识）、站点归一化、召回与统计
   interp.py             函数记忆操作解释器（ops 校验、参数/返回值、变量、trace）
   commands/             按功能分类的命令实现
@@ -224,12 +246,10 @@ lib/
     page_cmd.py         导航/截图/日志
     mem_cmd.py          记忆召回/增删改/函数调用/可视化入口
     log_cmd.py          日志看板/统计/tail/归档
+    service_cmd.py      后台服务注册与启停
     sys_cmd.py          服务/配置/自检/帮助
-  logbook.py            结构化日志（JSONL + 文本镜像 + 轮转）
-  selector.py           选择器语法解析
-  i18n.py               语言包
-  config.py / store.py  配置与本地状态
-  output.py             终端输出（颜色/表格/JSON）
+    shared.py           命令模块共用工具
+  store.py              本地状态（选中的标签页）
 logview/                日志看板（stdlib HTTP + SSE + 手写前端）
   parser.py             JSONL/文本解析、增量 tail、聚合
   server.py             看板服务与 API
@@ -238,23 +258,28 @@ memview/                记忆库可视化管理网页（stdlib HTTP + 手写前
   server.py             静态页 + REST API（列表/筛选/增删改/导出）
   web/                  单页前端（index.html / app.css / app.js）
 extension/              浏览器插件（MV3）
+  manifest.json         插件清单
   background.js         长连接、标签页调度、脚本注入、截图
   engine.js             页面侧 DOM 引擎（读取与合成事件）
   content.js            消息桥、标题状态、日志采集
   pagehook.js           主世界 console 钩子
-res/lang/               语言包 zh-CN / en-US
-docs/                   使用文档与协议说明
-tests/                  端到端测试（含模拟浏览器）
+  _locales/             插件界面语言包（zh_CN / en）
+  popup.html / popup.js         连接状态弹窗
+  options.html / options.js     连接设置页
+res/lang/               终端语言包 zh-CN / en-US
+docs/                   使用文档与协议说明（zh-CN / en-US）
+help.md                 给 AI 助手的使用说明
+tests/                  端到端与单元测试（含模拟浏览器）
 ```
 
 ## 测试
 
 ```bash
-# 1) 端到端：真实服务 + 真实 CLI 子进程 + 模拟浏览器，覆盖 25 项行为
+# 1) 端到端：真实服务 + 真实 CLI 子进程 + 模拟浏览器，覆盖 32 项行为
 #    （路由、索引解析、超时、错误码、标题文案、长轮询通道）
 python tests/test_e2e.py
 
-# 2) 页面引擎：用 jsdom 造真实 DOM，跑一遍全部读取与交互动作（29 项）
+# 2) 页面引擎：用 jsdom 造真实 DOM，跑一遍全部读取与交互动作（30 项）
 npm i jsdom            # 仅测试用
 node tests/engine_smoke.js
 
@@ -274,8 +299,8 @@ python tests/test_memory.py
 node tests/bg_frame_probe.js
 ```
 
-七套测试中只有记忆系统需要特别注意：它全用临时记忆文件，不会动你真实的 `~/.domate/memories.json`；
-其余测试不需要真实浏览器，改完代码直接跑即可回归。
+七套测试都不需要真实浏览器，改完代码直接跑即可回归；记忆系统测试使用临时记忆文件，
+不会动你真实的 `~/.domate/memories.json`。
 
 ## 已知限制
 
@@ -285,10 +310,18 @@ node tests/bg_frame_probe.js
 - **部分 frame 不可注入**：无 `allow-same-origin` 的沙箱 iframe 可能无法注入，fenced frame 不支持；`dom frames` 里看不到的 frame 就是操作不了的。卡死或无响应的 iframe 会被自动跳过，不会拖住顶层页面命令（探测/注入都有超时）。
 - **单浏览器实例**：多个 Chrome 同时连接时按标签页 ID 区分，但 ID 在不同实例间可能重复，建议只连一个。
 
-## 协议
+## 文档
 
-终端与插件之间的消息格式见 [docs/zh-CN/protocol.md](docs/zh-CN/protocol.md)，方便自己写客户端或扩展命令。
+- 使用指南：[简体中文](docs/zh-CN/guide.md) · [English](docs/en-US/guide.md)
+- 通讯协议：[简体中文](docs/zh-CN/protocol.md) · [English](docs/en-US/protocol.md)
+- 参与贡献：[简体中文](docs/zh-CN/contributing.md) · [English](docs/en-US/contributing.md)
+- 更新记录：[CHANGELOG.md](CHANGELOG.md)
+
+## 参与贡献
+
+欢迎提交 Issue 和 Pull Request。提交前请阅读 [贡献指南](docs/zh-CN/contributing.md)，
+并确保相关测试通过。
 
 ## License
 
-见 LICENSE。
+[MIT](LICENSE)

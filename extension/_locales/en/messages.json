@@ -1,0 +1,92 @@
+{
+    "extName": {
+        "message": "DOMate Bridge"
+    },
+    "extDesc": {
+        "message": "Hand the browser to your terminal: the DOMate bridge extension that executes DOM reads, clicks, typing and script injection."
+    },
+    "badgeConnected": {
+        "message": "DOMate connected"
+    },
+    "badgeDisconnected": {
+        "message": "DOMate disconnected (click for settings)"
+    },
+    "popupTitle": {
+        "message": "DOMate Status"
+    },
+    "popupServer": {
+        "message": "Local service"
+    },
+    "popupStatus": {
+        "message": "Connection"
+    },
+    "popupClientId": {
+        "message": "Client ID"
+    },
+    "popupVersion": {
+        "message": "Version"
+    },
+    "popupChecking": {
+        "message": "Checking…"
+    },
+    "popupConnected": {
+        "message": "Connected"
+    },
+    "popupDisconnected": {
+        "message": "Disconnected"
+    },
+    "popupConnecting": {
+        "message": "Connecting…"
+    },
+    "popupHintConnected": {
+        "message": "Run in terminal: python main.py tab list"
+    },
+    "popupHintDisconnected": {
+        "message": "Start the local service first: python main.py serve, then click Reconnect"
+    },
+    "popupReconnect": {
+        "message": "Reconnect"
+    },
+    "popupOptions": {
+        "message": "Settings"
+    },
+    "optionsTitle": {
+        "message": "DOMate Connection Settings"
+    },
+    "optionsSub": {
+        "message": "The extension talks to the CLI over a local WebSocket, 127.0.0.1:8765 by default."
+    },
+    "optionsHost": {
+        "message": "Host"
+    },
+    "optionsPort": {
+        "message": "Port"
+    },
+    "optionsToken": {
+        "message": "Access token (optional, must match server.token in config.json)"
+    },
+    "optionsTokenPlaceholder": {
+        "message": "Leave empty to disable"
+    },
+    "optionsSave": {
+        "message": "Save & reconnect"
+    },
+    "optionsReset": {
+        "message": "Reset defaults"
+    },
+    "optionsInvalidPort": {
+        "message": "Invalid port"
+    },
+    "optionsSaved": {
+        "message": "Saved, reconnecting…"
+    },
+    "optionsResetDone": {
+        "message": "Defaults restored"
+    },
+    "optionsNote1": {
+        "message": "Note: if you change the port, update server.port in config.json too, or run python main.py serve --port 8790."
+    },
+    "optionsNote2": {
+        "message": "If a page says scripts cannot be injected, it is a restricted chrome:// page — this is expected."
+    }
+}

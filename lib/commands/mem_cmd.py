@@ -329,9 +329,10 @@ def cmd_mem_show(ctx):
             for param in params:
                 bits = [param["name"], param.get("type") or "string"]
                 if not param.get("required", True):
-                    bits.append("可选")
+                    bits.append(ctx.text("msg.param_optional"))
                 if "default" in param:
-                    bits.append("默认=" + json.dumps(param["default"], ensure_ascii=False))
+                    bits.append(ctx.text("msg.param_default",
+                                         value=json.dumps(param["default"], ensure_ascii=False)))
                 if param.get("desc"):
                     bits.append(param["desc"])
                 ctx.out.write("  %-16s %s" % (param["name"], "  ".join(bits[1:])))

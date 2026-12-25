@@ -242,7 +242,10 @@ function setBadge(online) {
     try {
         chrome.action.setBadgeText({ text: online ? 'ON' : '' });
         chrome.action.setBadgeBackgroundColor({ color: online ? '#2e9e5b' : '#c0392b' });
-        chrome.action.setTitle({ title: online ? 'DOMate 已连接' : 'DOMate 未连接（点击查看设置）' });
+        chrome.action.setTitle({
+            title: online ? chrome.i18n.getMessage('badgeConnected')
+                : chrome.i18n.getMessage('badgeDisconnected')
+        });
     } catch (e) { /* 忽略 */ }
 }
 
@@ -596,7 +599,7 @@ async function probeFrames(tabId) {
     if (state.slow) {
         children = await collectFramesByBroadcast(tabId, BROADCAST_WAIT_MS);
         if (!children.length) {
-            // 广播没人回（например扩展刚重载，子 frame 还没有新内容脚本）：只探缓存过的 id
+            // 广播没人回（比如扩展刚重载，子 frame 还没有新内容脚本）：只探缓存过的 id
             const cached = state.childIds || [];
             if (cached.length) {
                 children = (await Promise.all(cached.map((fid) =>
@@ -1102,14 +1105,8 @@ async function stepHistory(tabId, steps) {
 }
 
 // -------------------------------------------------------------------- 截图
-// 后台静默截图：通过 CDP（chrome.debugger）的 Page.captureScreenshot 直接向
-// 目标标签页的渲染进程取图。
-// 和旧的 chrome.tabs.captureVisibleTab 相比：
-//   - 不需要把标签页切到前台，不抢焦点，不改变当前活动标签页；
-//   - 窗口最小化、被其它窗口遮挡、浏览器不是全屏都能截；
-//   - 目标页在后台也可以截。
-// 旧的 captureVisibleTab 只能截「某窗口当前活动标签页的可见区域」，
-// 所以以前必须先激活目标标签页再切回去，会闪屏、抢焦点，窗口最小化时直接失败。
+// 后台静默截图：通过 CDP（chrome.debugger）的 Page.captureScreenshot 取图，
+// 不切标签页、不抢焦点，窗口最小化或页面在后台时也能截。
 const debuggerRefs = new Map();  // tabId -> 当前持有调试会话的并发数
 
 function errText(err) {

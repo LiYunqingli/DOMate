@@ -1,14 +1,17 @@
 # DOMate Guide
 
-## 1. What it is
+## 1. What it solves
 
-A terminal tool that drives your browser. A Python CLI talks to a Chrome/Edge extension over a local
-WebSocket; the extension executes DOM reads, clicks, typing and script injection inside the page.
+The browser is the interface an AI can reach most easily, but letting a model drive a page needs three things done right:
+knowing what is on the page, clicking accurately, and knowing whether the action took effect.
+DOMate turns these into stable commands: read (`dom *`), interact (`click`/`type`/...), verify (`page`/`console`/`events`/`shot`).
 
-Design goals: one command per action, human-readable output by default, `--json` for machines,
-stable error codes instead of free-form messages.
+Design stance: a terminal tool built for AI:
+- one command per action, exit when done;
+- human-readable table/text by default, `--json` for structured output;
+- stable error codes (`E_ELEMENT`, `E_TIMEOUT`, `E_NO_BROWSER`, ...) instead of guessing from messages.
 
-## 2. Install
+## 2. Install and start
 
 Terminal: Python 3.8+, no third-party packages.
 
@@ -16,24 +19,59 @@ Terminal: Python 3.8+, no third-party packages.
 python main.py doctor
 ```
 
-Both `daemon` and `browser` should be green. If the local service is not running, any command
-auto-starts it in the background (detached; closing the terminal does not kill it). Logs: logs/domate.log.
+Both `daemon` and `browser` should be ✔. If the local service is not running, the first command auto-starts it in the
+background (detached; closing the terminal does not kill it). Logs go to `logs/domate.log`.
 
-Browser: open chrome://extensions, enable Developer mode, "Load unpacked", pick the `extension` folder.
-The badge shows ON when connected.
+To keep it running for good, register it as a system service:
+
+```
+python main.py service install     # register + start now
+python main.py service status
+```
+
+After that it starts at login and commands only connect. Preview first with `python main.py service install --dry-run`.
+
+| Platform | Mechanism | Location |
+| --- | --- | --- |
+| Windows | VBS in the Startup folder (silently runs `pythonw`, no console window) | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\DOMate.vbs` |
+| Linux | systemd user unit, `Restart=always` | `~/.config/systemd/user/domate.service` |
+| macOS | launchd user agent, `KeepAlive` | `~/Library/LaunchAgents/com.domate.bridge.plist` |
+
+`service install --dry-run` only prints what it would do. On Linux, run `loginctl enable-linger $USER` if the service
+should survive logout.
+
+### How the connection really works
+
+Commands are one process per call, but **not** one connection per call:
+
+```
+command process ──HTTP (short)──▶ resident service ──WebSocket (long)──▶ extension
+```
+
+- The command process only sends the action, prints the result and exits.
+- The resident service is an **independent process**; the extension keeps a WebSocket connected to it.
+- A second command does not need a new handshake unless the service itself exited.
+
+If it looks like every command reconnects, run `python main.py status`: a changing `pid` means the service keeps
+restarting; check `logs/domate.log` for port conflicts or crashes.
+
+Browser side: open `chrome://extensions`, enable Developer mode, choose "Load unpacked", pick the `extension` folder.
+The badge shows ON when connected. Chrome/Edge 119+ is required.
 
 ### About reconnects
 
-The extension talks to the local service over a WebSocket. It can only drop for two reasons: the
-service process exited, or the browser reclaimed the extension's service worker. Both are handled,
-so you should not notice them:
+The extension talks to the local service over a WebSocket. It can only drop for two reasons: the service process
+exited, or the browser reclaimed the extension's service worker. Both are handled, so you should not notice them:
 
 | Mechanism | What it does |
 | --- | --- |
 | Two-way keepalive (15s) | The service pings, the extension answers. Since Chrome 116, WebSocket traffic resets the service worker's 30-second idle timer, so the worker is never reclaimed while the heartbeat runs |
+| No false drops on idle | Liveness looks at "how long since any byte arrived" (default 60s), not "how many read timeouts". A throttled extension with a late pong is not cut off |
 | Fast reconnect | Retries from 250ms, at most every 800ms, for 15 seconds — the socket reattaches as soon as the port reopens. Only after that does it back off to 1–5s |
 | Command-side grace | A command that lands in the gap waits up to `command.connect_wait` (3.5s) instead of failing immediately. Normally never triggered |
 | Event-driven reconnect | Switching tabs or windows, creating/closing tabs also triggers a reconnect attempt |
+
+To remove even that small wait, warm up before batch work:
 
 ```
 python main.py up            # ensure the service is up and wait for the extension
@@ -44,7 +82,7 @@ python main.py up --force    # restart the service first (after config changes)
 
 ## 3. Core concepts
 
-### Selected tab
+### 1. Tabs and "selected"
 
 Most commands act on the selected tab; if none is selected, the active tab is used.
 
@@ -53,32 +91,44 @@ python main.py tab list
 python main.py tab use 2        # by seq
 python main.py tab use 120      # by tab id
 python main.py tab use github   # by title/url fragment
-python main.py dom text "css=h1" --tab 1   # one-off override
 ```
 
-Selection is stored in ~/.domate/state.json. Tab ids change after a browser restart, so the tool
-falls back to the active tab when the stored id no longer exists.
-
-### Status title
-
-While a command runs, the target tab title is prefixed with [Reading] / [Acting] / [Running]
-(localized), then restored. Disable with `tab.status_title=false`.
-
-### Selectors and indexes
+One-off override with `--tab`:
 
 ```
-#app .btn          CSS (default)
-css=#app .btn      explicit CSS
-text=Sign in       text match
-xpath=//button[1]  XPath
-3                  index from dom outline
+python main.py dom text "css=h1" --tab 1
+```
+
+Selection is stored in `~/.domate/state.json`. Tab ids change after a browser restart, so the tool falls back to the
+active tab when the stored id no longer exists.
+
+### 2. Status title
+
+While a command runs, the target tab title is prefixed with `[Reading]` / `[Acting]` / `[Running]` (localized),
+then restored. Disable with `tab.status_title=false`.
+
+### 3. Selectors and indexes
+
+Four forms:
+
+```
+#app .btn                 CSS (default)
+css=#app .btn             explicit CSS
+text=Sign in              text match (exact first, then contains)
+xpath=//button[1]         XPath
+3                         index from dom outline
 ```
 
 Start with `dom outline`: it numbers links, buttons and inputs and tags them with `data-domate-idx`.
 Then `click 3` clicks the third one — the shortest path for an AI agent.
-Use `--index 2` to pick a specific match, or suffix `#btn@2`.
 
-### Frames and --frame
+Use `--index 2` (or suffix `#btn@2`) to pick a specific match:
+
+```
+python main.py click "css=.item" --index 2
+```
+
+### 4. iframes and --frame
 
 Content scripts are injected into every frame (cross-origin iframes and `srcdoc` / `about:blank` included).
 Usually you do not need to think about frames:
@@ -99,12 +149,13 @@ python main.py js "document.title" --frame top       # top frame
 
 `--frame` is a global option accepted by every command.
 
-### Memory: site functions and notes
+### 5. Memory: site functions and notes
 
 Long-term memories are stored per site (domain; scheme, path and `www.` are normalized away), in two kinds:
 
-- `fn`: a callable function on the site. It has a name (unique per site), a params/returns signature and a structured `ops` body. Calling it validates/defaults args, returns JSON and a per-step trace.
-- `note`: plain site knowledge (page layout, stable selectors, URL patterns, wait conditions, pitfalls). Read-only, not executable.
+- `fn`: a callable function on the site. It has a name (unique per site), a params/returns signature and a structured
+  `ops` body. Calling it validates/defaults args, returns JSON and a per-step trace.
+- `note`: plain site knowledge (page layout, stable selectors, URL patterns, wait conditions, pitfalls). Read-only.
 
 **Check memory before operating a site:**
 
@@ -122,7 +173,8 @@ python main.py mem call example.com/search_order --arg kw=phone --dry-run   # ex
 python main.py mem call example.com/search_order --args '{"kw":"phone"}'    # pass several args at once
 ```
 
-- Values are coerced to the declared `params` types (`string/int/number/bool/list/object/any`); missing required args or type mismatches fail fast (exit code 2).
+- Values are coerced to the declared `params` types (`string/int/number/bool/list/object/any`); missing required args
+  or type mismatches fail fast (exit code 2).
 - `--json` returns `result` / `trace` / `elapsed_ms`; failures return `error` (with `step` and `op`) plus `data.steps`.
 - Uses the selected tab and `--tab` / `--frame` as usual.
 
@@ -158,13 +210,16 @@ python main.py mem update example.com/search_order --fn @search_order_v2.json
 
 **ops syntax**
 
-- Each element is one operation call: `{"op": "name", named fields...}`; saving validates op names, required fields and undeclared arg references.
-- Targets are objects: `{"css": "#id"}`, `{"text": "Sign in"}`, `{"xpath": "//button"}`, `{"index": 3}`, with optional `"index": n`
-  (a string such as `"css=#id@2"` also works). Use `--frame` or an op's `"frame"` field for iframes.
-- Variables: `${args.name}` call args, `${vars.name}` local vars (`set` / `each`), `${steps.name}` a step result bound with `"as"`,
-  with dotted access like `${steps.row.text}`. A whole-string expression keeps its type; embedded expressions interpolate as strings.
+- Each element is one operation call: `{"op": "name", named fields...}`; saving validates op names, required fields and
+  undeclared arg references.
+- Targets are objects: `{"css": "#id"}`, `{"text": "Sign in"}`, `{"xpath": "//button"}`, `{"index": 3}`, with optional
+  `"index": n` (a string such as `"css=#id@2"` also works). Use `--frame` or an op's `"frame"` field for iframes.
+- Variables: `${args.name}` call args, `${vars.name}` local vars (`set` / `each`), `${steps.name}` a step result bound
+  with `"as"`, with dotted access like `${steps.row.text}`. A whole-string expression keeps its type; embedded
+  expressions interpolate as strings.
 - Data flow: add `"as": "name"` to any op to bind its primary result for later use / `return`.
-- `return` ends the function (`{"op":"return","value": ...}`); declared `returns` are checked for keys and types. No `return` yields `null`.
+- `return` ends the function (`{"op":"return","value": ...}`); declared `returns` are checked for keys and types.
+  No `return` yields `null`.
 
 | op | purpose | fields (required in bold) | bound value |
 | --- | --- | --- | --- |
@@ -197,13 +252,17 @@ Limits: `call` rejects recursion (E_FN_CALL) and caps depth at 8; `return` is no
 
 **Always save reusable memory before finishing (do not wait to be asked):**
 
-Ask yourself whether what you learned will be needed next time. If any of these is true, run `mem add` immediately (or `mem update` an existing entry):
+Ask yourself whether what you learned will be needed next time. If any of these is true, run `mem add` immediately
+(or `mem update` an existing entry):
 
-- A flow of 2+ steps worked (login, open course, search, submit form, export) -> save an `fn` with varying inputs declared as `params`; **save after the first success, do not wait for a second run**.
-- You found stable selectors, URL patterns, wait conditions or pitfalls -> save a `note`; if it belongs to an existing function, `mem update` it.
+- A flow of 2+ steps worked (login, open course, search, submit form, export) -> save an `fn` with varying inputs
+  declared as `params`; **save after the first success, do not wait for a second run**.
+- You found stable selectors, URL patterns, wait conditions or pitfalls -> save a `note`; if it belongs to an existing
+  function, `mem update` it.
 - The user says "next time / every time / remember / flow / help me open..." -> must save.
 - A recalled memory went stale and you fixed it -> must `mem update`.
-- Skip only pure one-off reads/lookups, temporary pages, unverified attempts, and secrets (make passwords params and pass them at call time).
+- Skip only pure one-off reads/lookups, temporary pages, unverified attempts, and secrets (make passwords params and
+  pass them at call time).
 
 Mention `Saved memory <id>: site / title` in your final reply.
 
@@ -224,67 +283,166 @@ python main.py mem list --all                          # includes disabled (hidd
 python main.py mem serve --open        # http://127.0.0.1:8900/ by default, local only
 ```
 
-The page supports stats cards, keyword search, filters by site/type/tag, signature and ops view, create/edit (JSON for params, returns, ops),
-enable/disable, delete and JSON export.
+The page supports stats cards, keyword search, filters by site/type/tag, signature and ops view, create/edit
+(JSON for params, returns, ops), enable/disable, delete and JSON export.
 
-**Do not store one-off actions.** Memories live in `~/.domate/memories.json` by default (override with `memory.file` in `config.json`;
-a legacy v1 file is backed up as `.v1.bak.json` and discarded on first read); use `mem export` / `mem import` to back up or migrate.
+**Do not store one-off actions.** Memories live in `~/.domate/memories.json` by default (override with `memory.file`
+in `config.json`; a legacy v1 file is backed up as `.v1.bak.json` and discarded on first read); use `mem export` /
+`mem import` to back up or migrate.
 
 ## 4. Workflows
 
-Read an unfamiliar page:
+### A. Read an unfamiliar page
 
 ```
-python main.py page
-python main.py dom tree --depth 3
-python main.py dom outline
-python main.py dom text "css=h1"
+python main.py page                       # url, title, viewport, element counts
+python main.py dom tree --depth 3         # structure skeleton
+python main.py dom outline                # interactive elements
+python main.py dom text "css=h1"          # key copy
 ```
 
-Fill a form:
+### B. Fill a form and submit
 
 ```
+python main.py dom outline                       # find input indexes
 python main.py type "css=#username" "admin"
-python main.py type "css=#password" "@pwd.txt"
+python main.py type "css=#password" "@pwd.txt"   # keep secrets out of shell history
 python main.py click "text=Sign in" --wait-nav
-python main.py page
+python main.py page                              # confirm navigation
 ```
 
-Wait for async rendering:
+Or fill several fields at once:
+
+```
+python main.py fill "css=#username=admin" "css=#email=a@b.com"
+```
+
+### C. Wait for async rendering
 
 ```
 python main.py click "text=Search"
 python main.py dom wait "css=.result-row" --timeout 15
-python main.py dom wait "css=.loading" --gone
+python main.py dom text "css=.result-row:first-child"
 ```
 
-Extract data:
+Wait for something to disappear:
+
+```
+python main.py dom wait "css=.loading" --gone --timeout 20
+```
+
+### D. Extract data
 
 ```
 python main.py js "Array.from(document.querySelectorAll('.price')).map(e => e.innerText)"
+python main.py js @extract.js > data.json
 ```
 
-Debug "click did nothing":
+JS return values are serialized automatically: DOM nodes become outerHTML, cycles are marked, functions become [Function].
+
+### E. Debug "the click did nothing"
 
 ```
-python main.py events --limit 20
-python main.py console
-python main.py dom info "css=#submit"
-python main.py shot debug.png
+python main.py events --limit 20     # did the click/typing actually happen?
+python main.py console               # any page errors?
+python main.py dom info "css=#submit"  # is the element covered/disabled?
+python main.py shot debug.png        # confirm visually
 ```
+
+If the element is invisible or covered, `click` refuses to run; add `--force` to click anyway.
+
+### F. Save a stable flow as a function and reuse it
+
+```
+python main.py mem recall example.com                       # check for an existing function
+# write search_order.json (see the sample in section 3.5), then:
+python main.py mem add --site example.com --fn @search_order.json
+python main.py mem call example.com/search_order --arg kw=phone --dry-run
+python main.py mem call example.com/search_order --arg kw=phone --json
+```
+
+Do not save one-off actions; only keep site knowledge or flows you will reuse.
 
 ## 5. Command map
 
+Service and config
+
 ```
-service   serve / stop / status / doctor / config / version / help
-autostart service install|uninstall|status|start|stop|restart
-tabs      tab list|use|current|new|close|activate|title|reload|stop
-read      dom tree|outline|html|text|find|attr|count|info|wait|frames
-interact  click type key hover scroll select check uncheck focus fill
-script    js / eval
-page      page goto back forward reload shot console events
-memory    mem recall|list|show|add|update|delete|call|serve|export|import|path
-logs      log serve|stats|tail|path|clear
+up / serve / stop / status / doctor / config / version / help
+```
+
+Background service (auto-start, start/stop, status)
+
+```
+service install / service uninstall / service status / service start / service stop / service restart
+```
+
+Tabs
+
+```
+tab list / tab use / tab current / tab new / tab close
+tab activate / tab title / tab reload / tab stop
+```
+
+Read
+
+```
+dom tree      structure tree, --depth / --max
+dom outline   interactive elements + indexes
+dom html      element HTML
+dom text      visible text
+dom find      match list (index/rect/visibility)
+dom attr      single attribute
+dom count     match count
+dom info      detailed info
+dom wait      wait until present/gone (across frames)
+dom frames    list every frame (cross-origin iframes included)
+```
+
+Interact
+
+```
+click         --double / --right / --force / --wait-nav / --index
+type          --append / --submit / --delay
+key           Enter, Ctrl+A, Ctrl+Shift+Enter
+hover / scroll / select / check / uncheck / focus / fill
+```
+
+Script
+
+```
+js     inject and evaluate (main world)
+eval   same as js, for "get one value"
+```
+
+Page
+
+```
+page / goto / back / forward / reload / shot / console / events
+```
+
+Memory
+
+```
+mem recall     recall by URL / domain / keyword (functions show signature)
+mem list       list memories, --site / --type fn|note / --tag / --q / --all
+mem show       show one memory (signature, params, returns, ops / body)
+mem add        create: --fn @file.json or --ops/--name/--params/--returns; note uses --doc
+mem update     edit fields or --enable / --disable; --fn replaces the definition
+mem delete     delete a memory
+mem call       call a function: --arg name=value / --args JSON / --dry-run / --json
+mem serve      start the web manager (8900 by default, --open opens a browser)
+mem export     export JSON; mem import imports; mem path shows the file location
+```
+
+Logs
+
+```
+log serve      open the live dashboard (--open, --port)
+log stats      terminal KPI, categories, command ranking, recent failures
+log tail       -n lines / -f follow / --level / --cat / --q
+log path       log file paths, sizes, rotated files
+log clear      archive (rename, never delete), -y skips confirmation
 ```
 
 ## 6. Logs and the dashboard
@@ -315,36 +473,53 @@ The dashboard is read-only and does not need the service running:
 python main.py log serve --open
 ```
 
-It shows KPIs (volume, failure rate, P50/P95/P99, events per minute), a stacked
-timeline by level, level and category splits, a latency histogram, command ranking
-(failure rate + P95), a weekday × hour heatmap, HTTP status codes, a live log stream,
-a paged event table, failures, silent gaps, clients, tabs and the slowest calls.
-Filter by level / category / keyword / time range / polling / failures, and export
-the current selection as CSV. New lines arrive over SSE; the page reconnects by itself.
+It shows KPIs (volume, failure rate, P50/P95/P99, events per minute), a stacked timeline by level, level and category
+splits, a latency histogram, command ranking (failure rate + P95), a weekday × hour heatmap, HTTP status codes, a live
+log stream, a paged event table, failures, silent gaps, clients, tabs and the slowest calls. Filter by level / category
+/ keyword / time range / polling / failures, and export the current selection as CSV. New lines arrive over SSE; the
+page reconnects by itself.
 
-Rotation is controlled by `server.log_max_mb` (8 MB) and `server.log_keep` (3);
-`dashboard.window` caps how many events stay in memory (30000 by default).
+Rotation is controlled by `server.log_max_mb` (8 MB) and `server.log_keep` (3); `dashboard.window` caps how many events
+stay in memory (30000 by default).
 
 ## 7. Configuration
 
 ```
-language             zh-CN / en-US
-server.port          8765 by default
-server.token         when set, the extension must use the same token
-server.auto_start    auto-spawn the service
-server.log_level     debug / info / warn / error
-server.log_json      structured log path, logs/domate.jsonl
-server.log_max_mb    rotate after this size
-dashboard.port       dashboard port, 8899 by default
-dashboard.window     events kept in memory
-memory.file          memory file path, ~/.domate/memories.json by default
-memory.web_host      memory web manager listen address, 127.0.0.1 by default
-memory.web_port      memory web manager port, 8900 by default
-command.timeout      default timeout in seconds
-command.retry        retries on timeout (set 0 for mutating commands)
-tab.status_title     toggle the title prefix
-security.allow_js    disable js/eval when false
-security.allow_nav   disable goto/back/forward when false
+language                  terminal language: zh-CN / en-US
+server.host               listen address, 127.0.0.1 by default
+server.port               service port, 8765 by default
+server.token              when set, the extension must use the same token
+server.auto_start         auto-spawn the service
+server.poll_timeout       long-poll timeout in seconds (25)
+server.idle_exit_minutes  exit after N idle minutes, 0 = never
+server.keepalive_seconds  server keepalive interval (15), keep below 30
+server.silence_seconds    drop the link after N seconds without any byte, 0 = auto
+server.log_level          debug / info / warn / error
+server.log_file           text log path, logs/domate.log
+server.log_json           structured log path, logs/domate.jsonl
+server.log_max_mb         rotate after this size
+server.log_keep           rotated files to keep
+dashboard.host            dashboard listen address, 127.0.0.1
+dashboard.port            dashboard port, 8899 by default
+dashboard.window          events kept in memory
+command.timeout           default timeout in seconds
+command.retry             retries on timeout (read-only commands; 0 for writes)
+command.default_wait      default dom wait timeout in seconds
+command.connect_wait      extension reconnect grace period in seconds
+tab.status_title          toggle the title prefix
+tab.title_flash_ms        how long the status title stays after a command
+tab.default_width/height  default new-window size
+output.color              auto / always / never
+output.format             default output format (text)
+output.max_text           max characters printed at once
+output.max_nodes          default dom tree node limit
+security.allow_js         disable js/eval when false
+security.allow_nav        disable goto/back/forward when false
+security.allow_file       disable @file arguments when false
+screenshot.dir            default screenshot directory
+memory.file               memory file path, ~/.domate/memories.json by default
+memory.web_host           memory web manager listen address, 127.0.0.1 by default
+memory.web_port           memory web manager port, 8900 by default
 ```
 
 ```
@@ -357,26 +532,44 @@ Change the port in the extension options too.
 
 ## 8. Troubleshooting
 
-E_NO_BROWSER  extension not connected — start the service, then click Reconnect in the popup.
-E_DAEMON_DOWN service down — run doctor, check the port.
-E_PORT        port in use — serve --port 8790.
-E_ELEMENT     element missing or invisible — check with dom find, or use --force.
-E_TIMEOUT     page stuck — raise --timeout or run tab stop.
-E_PERM        restricted page (chrome://) — cannot be scripted.
-E_MEMORY      invalid memory file/fields — read the message; `mem path` locates the file.
-E_MEMORY_NOT_FOUND  no memory for that ID/name/title — use `mem list --all`.
-E_MEMORY_EXISTS     same title or function name already exists on this site — use `mem update <ref>`.
-E_FN          invalid function definition or return value mismatch.
-E_FN_ARGS     missing/unknown/mistyped call args (exit code 2) — see `mem show <ref>` for the signature.
-E_FN_VAR      ${...} variable not defined at runtime.
-E_FN_EXPECT   expect assertion timed out.
-E_FN_CALL     recursive call or call depth exceeded.
+```
+E_NO_BROWSER  extension not connected — check the badge; run `serve`, then click Reconnect in the popup
+E_DAEMON_DOWN service down — run doctor, check the port
+E_PORT        port in use — serve --port 8790, or edit config.json
+E_ELEMENT     element missing or invisible — check with dom find, or use --force
+E_TIMEOUT     page stuck — raise --timeout or run tab stop
+E_PERM        restricted page (chrome://) — cannot be scripted
+E_MEMORY      invalid memory file/fields/function definition — read the message; `mem path` locates the file
+E_MEMORY_NOT_FOUND  no memory for that ID/name/title — use `mem list --all`
+E_MEMORY_EXISTS     same title or function name already exists on this site — use `mem update <ref>`
+E_FN          invalid function definition or return value mismatch
+E_FN_ARGS     missing/unknown/mistyped call args (exit code 2) — see `mem show <ref>` for the signature
+E_FN_VAR      ${...} variable not defined at runtime
+E_FN_EXPECT   expect assertion timed out
+E_FN_CALL     recursive call or call depth exceeded
+E_CAPTURE     screenshot failed (DevTools attached, tab discarded, ...)
+E_CONFIG / E_LANG  invalid config.json or language pack
+E_SELECTOR / E_FRAME  bad selector syntax or frame not found
+Garbled text  console is not UTF-8; main.py forces UTF-8 — try Windows Terminal
+"Inject script failed" popup  expected on restricted pages
+```
+
+One-shot environment check: `python main.py doctor --json`.
+
+For details on the connection: `python main.py status` shows reconnect count and, when the extension is offline, the
+last disconnect time — telling you whether the service restarted or the browser reclaimed the worker. The server log
+`logs/domate.log` records every `ws connected / ws disconnected`.
 
 ## 9. Limitations
 
-- Synthetic events (isTrusted=false); strict anti-bot pages may reject them.
-- Screenshots run silently in the background via CDP: no tab switching, no focus stealing, and they work while the window is minimized. They cover the visible viewport only (no full-page capture). Chrome shows a "started debugging this browser" infobar; tabs with DevTools open cannot be captured.
-- No network interception.
+- Synthetic events (`isTrusted=false`); strict anti-bot pages (banks, some logins) may reject them — these need a real
+  input channel.
+- Screenshots run silently in the background via CDP: no tab switching, no focus stealing, works while minimized, and
+  covers the visible viewport only (no full-page capture). Chrome shows a "started debugging this browser" infobar;
+  tabs with DevTools open cannot be captured.
+- No network interception or proxying; use `js` with `fetch` for API data.
 - Use one browser instance at a time.
-- Sandboxed iframes without `allow-same-origin` may reject injection; fenced frames are unsupported. If a frame is not listed by `dom frames`, it cannot be controlled.
-- Hung or unresponsive iframes are skipped automatically: frame probing and script injection are bounded by timeouts, so a stuck iframe never blocks top-frame commands; reload the page if needed.
+- Sandboxed iframes without `allow-same-origin` may reject injection; fenced frames are unsupported. If a frame is not
+  listed by `dom frames`, it cannot be controlled.
+- Hung or unresponsive iframes are skipped automatically: frame probing and script injection are bounded by timeouts,
+  so a stuck iframe never blocks top-frame commands; reload the page if needed.
